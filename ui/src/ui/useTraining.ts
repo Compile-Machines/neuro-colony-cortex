@@ -444,7 +444,9 @@ export function useTraining() {
       const brains: { name: string; genome: ArrayLike<number> }[] = [{ name: 'untrained (random weights)', genome: e.untrainedGenome(opts.seed) }];
       if (pretrained) brains.push({ name: 'supervised (pretrained)', genome: pretrained.genome });
       if (evolved) brains.push({ name: evolved.label, genome: evolved.genome });
-      if (opts.sandbox) brains.push({ name: opts.sandbox.label, genome: opts.sandbox.genome });
+      // The sandbox brain, unless it is one of the above unchanged (e.g. loaded but not learning).
+      const same = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.length && Array.prototype.every.call(a, (v: number, i: number) => v === b[i]);
+      if (opts.sandbox && !brains.some((b) => same(b.genome, opts.sandbox!.genome))) brains.push({ name: opts.sandbox.label, genome: opts.sandbox.genome });
       const seeds = Array.from({ length: opts.worlds }, (_, k) => e.validationSeed(opts.seed, k));
       setCompare({ status: 'running', rows: [], worlds: opts.worlds, note: '' });
       const rows = await Promise.all(

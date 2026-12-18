@@ -56,3 +56,46 @@ describe('WebAssembly engine', () => {
     expect(() => engine.createSim({ antCount: 100, seed: 1 } as unknown as SimSetup)).toThrow(/missing field `world`/);
   });
 });
+
+describe('learning in WebAssembly', () => {
+  it('pretrains, learns during life, and evolves deterministically', async () => {
+    const engine = await Engine.load(wasm);
+    // Supervised: a short pretraining run lowers its loss.
+    const p = engine.createPretrainer({ seed: 1, antCount: 50, ticks: 200, rounds: 2, epochsPerRound: 2 });
+    while (!p.step());
+    const rep = p.report();
+    expect(rep.history.length).toBe(4);
+    expect(rep.history[3].train.loss).toBeLessThan(rep.history[0].train.loss);
+    expect(p.genome().length).toBe(engine.info.genomeLength);
+    p.free();
+
+    // Reinforcement: weights change while living.
+    const world = engine.info.presets.find((x) => x.id === 'foraging')!.config;
+    const sim = engine.createSim({ world, antCount: 60, seed: 1 });
+    const before = sim.genome()!;
+    expect(sim.setLearning(true, 0.002)).toBe(true);
+    sim.step(1000);
+    // Updates happen only when some ant met a reward or penalty event.
+    expect(sim.learningStats().updates).toBeGreaterThan(0);
+    expect(Array.from(sim.genome()!)).not.toEqual(Array.from(before));
+    sim.free();
+
+    // Evolution: same result as native order regardless of evaluation order.
+    const cfg = { seed: 2, world, population: 4, elite: 1, tournament: 2, worldsPerEval: 1, ticks: 100, antCount: 50, mutation: 0.05, crossover: 0.5, learnInLife: false, lamarckian: false };
+    const run = (reverse: boolean) => {
+      const evo = engine.createEvolution(cfg, null);
+      for (let g = 0; g < 2; g++) {
+        const tasks = evo.tasks();
+        const order = tasks.map((_, k) => k);
+        if (reverse) order.reverse();
+        const results = new Array(tasks.length);
+        for (const k of order) results[k] = engine.evaluateLife(cfg, evo.individual(tasks[k][0]), tasks[k][1]);
+        evo.advance(results);
+      }
+      const best = Array.from(evo.best());
+      evo.free();
+      return best;
+    };
+    expect(run(true)).toEqual(run(false));
+  }, 60_000);
+});

@@ -7,6 +7,8 @@ import type { RunRequest, SimSpeed } from '../workers/protocol';
 import { BrainView } from './BrainView';
 import { btn, Panel, Row, Segmented, Toggle } from './controls';
 import { Inspector } from './Inspector';
+import { LearningPanel } from './LearningPanel';
+import { type BrainRecord, useTraining } from './useTraining';
 import { useSimulation } from './useSimulation';
 import { World3DView, WorldMapView } from './WorldView';
 
@@ -42,7 +44,13 @@ export function App() {
   const [preset, setPreset] = useState(params.get('preset') ?? 'foraging');
   const [seed, setSeed] = useState(Math.max(0, Math.floor(Number(params.get('seed')) || 1)));
   const [antCount, setAntCount] = useState(Math.max(MIN_ANTS, Math.min(MAX_ANTS, Number(params.get('ants')) || DEFAULT_ANTS)));
-  const [brain, setBrain] = useState<'neural' | 'random'>(params.get('brain') === 'random' ? 'random' : 'neural');
+  const [brain, setBrain] = useState<'neural' | 'random' | 'instinct'>(
+    params.get('brain') === 'random' ? 'random' : params.get('brain') === 'instinct' ? 'instinct' : 'neural',
+  );
+  /** A trained brain loaded into the sandbox (null = the untrained one for this seed). */
+  const [loaded, setLoaded] = useState<BrainRecord | null>(null);
+  const [learnOn, setLearnOn] = useState(false);
+  const [learnRate, setLearnRate] = useState(0.002);
   const [signals, setSignalsState] = useState({ pheromones: true, antSignals: true, colonySignal: true });
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
   const [view, setView] = useState<'3d' | 'map'>(params.get('view') === 'map' ? 'map' : '3d');
@@ -53,8 +61,17 @@ export function App() {
   const [selected, setSelected] = useState<number | null>(params.get('ant') !== null ? Number(params.get('ant')) : null);
   const [follow, setFollow] = useState(params.get('follow') === '1');
 
-  const setup = (): RunRequest => ({ presetId: preset, seed, antCount, pheromonesEnabled: signals.pheromones, controller: brain });
+  const setup = (kind = brain, b = loaded): RunRequest => ({
+    presetId: preset,
+    seed,
+    antCount,
+    pheromonesEnabled: signals.pheromones,
+    controller: kind,
+    ...(kind === 'neural' && b ? { genome: b.genome, brainLabel: b.label } : {}),
+  });
   const sim = useSimulation(setup(), SPEEDS[speedIdx].value, params.get('autoplay') === '1');
+  const training = useTraining();
+  const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
   const running = s?.running ?? false;
 
@@ -92,17 +109,33 @@ export function App() {
     setSignalsState(next);
     sim.setSignals(next.pheromones, next.antSignals, next.colonySignal);
   };
-  const rebuild = () => {
+  const rebuild = (kind = brain, b = loaded) => {
     setSelected(null);
-    sim.init(setup());
+    sim.init(setup(kind, b));
     sim.setSignals(signals.pheromones, signals.antSignals, signals.colonySignal);
+    // A new world keeps playing if the old one was.
+    if (running) sim.play();
+  };
+  const loadBrain = (b: BrainRecord | null) => {
+    setLoaded(b);
+    setBrain('neural');
+    rebuild('neural', b);
+  };
+  const setLearn = (on: boolean, rate: number) => {
+    setLearnOn(on);
+    setLearnRate(rate);
+    sim.setLearning(on, rate);
+  };
+  const sandboxBrain = async (): Promise<BrainRecord | null> => {
+    const g = await sim.getGenome();
+    return g ? { genome: Array.from(g), label: s?.controller ?? 'sandbox brain', detail: 'taken from the running sandbox' } : null;
   };
 
   const alive = s?.stats.antsAlive ?? 0;
   const neurons = alive * 32;
 
   return (
-    <div className="grid h-full grid-cols-[250px_1fr_290px] grid-rows-[auto_1fr_auto] gap-2 p-2">
+    <div className="grid h-full grid-cols-[250px_1fr_330px] grid-rows-[auto_1fr_auto] gap-2 p-2">
       {/* Top: goal and current lesson */}
       <header className="col-span-3 flex flex-wrap items-center gap-4 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
         <div>
@@ -145,12 +178,23 @@ export function App() {
               value={brain}
               onChange={setBrain}
               options={[
-                { value: 'neural', label: 'Neural network', title: 'Untrained network with random weights (training arrives in Stage 3)' },
+                { value: 'neural', label: 'Neural network', title: 'Ant networks: untrained, or a trained brain loaded from Machine learning' },
+                { value: 'instinct', label: 'Demonstrator', title: 'The hand-written rules supervised learning imitates (not a network)' },
                 { value: 'random', label: 'No brain', title: 'Random actions, the baseline' },
               ]}
             />
+            {brain === 'neural' && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-lab-muted">{loaded ? loaded.label : 'untrained (random weights)'}</span>
+                {loaded && (
+                  <button className="text-lab-accent underline" onClick={() => loadBrain(null)}>
+                    untrained
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-          <button className={`${btn} w-full`} onClick={rebuild}>Build world</button>
+          <button className={`${btn} w-full`} onClick={() => rebuild()}>Build world</button>
         </Panel>
 
         <Panel title="Sandbox tools">
@@ -236,9 +280,13 @@ export function App() {
             </div>
           </div>
           <p className="pointer-events-none absolute right-3 bottom-2 text-right font-mono text-xs text-lab-muted italic">
-            {s && s.controller.startsWith('neural')
-              ? `${neurons.toLocaleString()} neurons · ${s.stats.links} connections · ${s.stats.firing} firing`
-              : 'no brain: ants act at random (baseline)'}
+            {!s
+              ? ''
+              : brain === 'neural'
+                ? `${neurons.toLocaleString()} neurons · ${s.stats.links} connections · ${s.stats.firing} firing`
+                : brain === 'instinct'
+                  ? 'demonstrator: hand-written rules, no neurons to show'
+                  : 'no brain: ants act at random (baseline)'}
           </p>
           {selected !== null && (
             <button className="absolute top-2 right-2 rounded border border-lab-line bg-lab-panel/80 px-2.5 py-1 text-xs hover:border-lab-accent" onClick={() => setSelected(null)}>
@@ -253,9 +301,32 @@ export function App() {
         <Panel title="Ant brains">
           <p className="font-mono text-sm text-lab-warn">{s?.controller ?? '...'}</p>
           <p className="mt-1 text-xs text-lab-muted">
-            Real neurons, real activity, but not trained yet: behaviour is still aimless. Training (evolution) arrives in Stage 3.
+            {brain === 'instinct'
+              ? 'Fixed hand-written rules: the teacher for supervised learning. Nothing here learns.'
+              : brain === 'random'
+                ? 'No network: random actions, the baseline every brain is compared with.'
+                : loaded
+                  ? loaded.detail
+                  : 'Real neurons with random weights: activity is real, behaviour is aimless until it learns.'}
+            {s?.learning.on && ' Learning while living is on: the weights are changing now.'}
           </p>
         </Panel>
+        <LearningPanel
+          t={training}
+          frame={s}
+          brainKind={brain}
+          seed={seed}
+          world={presetWorld}
+          learnOn={learnOn}
+          learnRate={learnRate}
+          setLearn={setLearn}
+          loadBrain={loadBrain}
+          watchDemonstrator={() => {
+            setBrain('instinct');
+            rebuild('instinct');
+          }}
+          sandboxBrain={sandboxBrain}
+        />
         <Panel title="Ant inspector">
           <Inspector frame={s} ant={selected} info={sim.info} onClear={() => setSelected(null)} />
         </Panel>

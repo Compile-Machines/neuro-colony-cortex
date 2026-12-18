@@ -23,8 +23,15 @@ pub const PICK_SMELL: f32 = 0.3;
 /// "Nest distance" input below which the ant is inside the nest (radius 3 of 64).
 const IN_NEST: f32 = 0.04;
 
+#[inline]
+fn soft_step(x: f32, width: f32) -> f32 {
+    1.0 / (1.0 + libm::expf(-x / width))
+}
+
 /// The demonstrator's intended action for these senses (no random wander).
-/// This is the label a network is trained to reproduce.
+/// This is the label a network is trained to reproduce. Yes/no decisions are soft near their
+/// cut-off (0.5 exactly at it), so borderline senses give borderline labels instead of an
+/// impossible jump; the action itself (above 0.5) is unchanged.
 pub fn instinct(x: &[f32]) -> [f32; N_OUTPUTS] {
     let (pl, pc, pr, smell) = (x[0], x[1], x[2], x[3]);
     let (side, ahead, dist, carrying) = (x[4], x[5], x[6], x[7]);
@@ -34,7 +41,7 @@ pub fn instinct(x: &[f32]) -> [f32; N_OUTPUTS] {
         // Food: home by path integration, laying a trail.
         o[out::TURN] = if ahead < 0.0 { if side >= 0.0 { 0.95 } else { -0.95 } } else { (3.0 * side).clamp(-0.95, 0.95) };
         o[out::PHEROMONE] = 1.0;
-        o[out::DROP] = if dist < IN_NEST { 1.0 } else { 0.0 };
+        o[out::DROP] = soft_step(IN_NEST - dist, 0.004);
     } else if carrying < -0.5 {
         // Material: put it down.
         o[out::DROP] = 1.0;
@@ -42,10 +49,9 @@ pub fn instinct(x: &[f32]) -> [f32; N_OUTPUTS] {
         // Search: follow the trail gradient; on a trail, keep away from the nest.
         let trail = (pc * 4.0).min(1.0);
         o[out::TURN] = (4.0 * (pr - pl) - 0.6 * side * trail).clamp(-0.95, 0.95);
-        if smell > PICK_SMELL {
-            o[out::PICK_UP] = 1.0;
-            o[out::SPEED] = 0.3;
-        }
+        let pick = soft_step(smell - PICK_SMELL, 0.03);
+        o[out::PICK_UP] = pick;
+        o[out::SPEED] = 1.0 - 0.7 * pick;
     }
     o
 }
