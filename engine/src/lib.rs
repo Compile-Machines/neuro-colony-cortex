@@ -1,4 +1,4 @@
-//! CortiColony engine: world, water, pheromones, ants, their brains, the colony brain and (later) training.
+//! Neuro Colony Cortex engine: world, water, pheromones, ants, their brains, the colony brain and (later) training.
 //! Plain Rust with no browser dependencies, so it runs the same in WebAssembly and in `cargo test`.
 
 pub mod ants;

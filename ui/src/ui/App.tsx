@@ -106,7 +106,7 @@ export function App() {
       {/* Top: goal and current lesson */}
       <header className="col-span-3 flex flex-wrap items-center gap-4 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">CortiColony</h1>
+          <h1 className="text-lg font-semibold tracking-tight">Neuro Colony Cortex</h1>
           <p className="text-xs text-lab-muted">A simplified model of a colony as one brain. Not an exact ant brain.</p>
         </div>
         <label className="flex min-w-72 flex-1 flex-col gap-1">

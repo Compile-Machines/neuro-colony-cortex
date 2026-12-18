@@ -1,4 +1,4 @@
-# CortiColony
+# Neuro Colony Cortex
 
 A local web app where an ant colony works as one brain. A simplified model, not an exact ant brain.
 

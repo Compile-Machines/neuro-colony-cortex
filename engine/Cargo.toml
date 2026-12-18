@@ -2,7 +2,7 @@
 name = "cortex-engine"
 version = "0.1.0"
 edition = "2024"
-description = "CortiColony simulation and training engine (compiled to WebAssembly)"
+description = "Neuro Colony Cortex simulation and training engine (compiled to WebAssembly)"
 publish = false
 
 [lib]
