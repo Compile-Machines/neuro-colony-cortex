@@ -54,6 +54,21 @@ export class WorldRenderer implements WorldDrawer {
     this.base = base;
   }
 
+  private lastFrame: LiveFrame | null = null;
+
+  /** Closest living ant to a grid position, within maxDist cells. */
+  nearestAnt(x: number, y: number, maxDist: number): number | null {
+    const f = this.lastFrame;
+    if (!f) return null;
+    let best: number | null = null, bd = maxDist * maxDist;
+    for (let a = 0; a < f.antX.length; a++) {
+      if (!f.antAlive[a]) continue;
+      const d = (f.antX[a] - x) ** 2 + (f.antY[a] - y) ** 2;
+      if (d < bd) { bd = d; best = a; }
+    }
+    return best;
+  }
+
   /** Grid position under a screen point, or null outside the map. */
   gridAt(clientX: number, clientY: number): { x: number; y: number } | null {
     const s = this.stat;
@@ -66,6 +81,7 @@ export class WorldRenderer implements WorldDrawer {
 
   draw(f: LiveFrame, layers: Layers): void {
     const s = this.stat, img = this.image, base = this.base;
+    this.lastFrame = f;
     if (!s || !img || !base) return;
     const px = img.data;
     px.set(base);

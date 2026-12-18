@@ -1,31 +1,24 @@
 import { useEffect, useRef } from 'react';
 import { WorldRenderer, type WorldDrawer } from '../render/worldRenderer';
-import { World3D } from '../render3d/World3D';
+import { World3D, type Interaction, type WorldEvents } from '../render3d/World3D';
 
-/** Flat top-down map (Canvas 2D): good for seeing the whole colony at once. */
-export function WorldMapView({ attach, onResize }: { attach: (r: WorldDrawer | null) => void; onResize: () => void }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = canvasRef.current!;
-    attach(new WorldRenderer(canvas));
-    const ro = new ResizeObserver(onResize);
-    ro.observe(canvas);
-    return () => {
-      ro.disconnect();
-      attach(null);
-    };
-  }, [attach, onResize]);
-  return (
-    <canvas ref={canvasRef} className="block h-full w-full" role="img" aria-label="Top-down map of the colony world" />
-  );
+interface ViewProps {
+  attach: (r: WorldDrawer | null) => void;
+  interaction: Interaction;
+  events: WorldEvents;
+  selected: number | null;
+  follow: boolean;
 }
 
-/** 3D view (WebGL): modelled ants, terrain, water and material. Drag to orbit, scroll to zoom, right-drag to pan. */
-export function World3DView({ attach }: { attach: (r: WorldDrawer | null) => void }) {
+/** 3D view (WebGL): modelled ants, terrain, water and material. */
+export function World3DView({ attach, interaction, events, selected, follow }: ViewProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const viewRef = useRef<World3D | null>(null);
+
   useEffect(() => {
     const view = new World3D(canvasRef.current!);
+    viewRef.current = view;
     const box = boxRef.current!;
     const ro = new ResizeObserver(() => view.resize(box.clientWidth, box.clientHeight));
     ro.observe(box);
@@ -35,16 +28,78 @@ export function World3DView({ attach }: { attach: (r: WorldDrawer | null) => voi
       ro.disconnect();
       attach(null);
       view.dispose();
+      viewRef.current = null;
     };
   }, [attach]);
+
+  useEffect(() => viewRef.current?.setInteraction(interaction), [interaction]);
+  useEffect(() => viewRef.current?.setEvents(events), [events]);
+  useEffect(() => viewRef.current?.setSelected(selected), [selected]);
+  useEffect(() => viewRef.current?.setFollow(follow), [follow]);
+
   return (
     <div ref={boxRef} className="absolute inset-0">
       <canvas
         ref={canvasRef}
-        className="block h-full w-full"
+        className={`block h-full w-full ${interaction.mode === 'paint' ? 'cursor-crosshair' : 'cursor-grab'}`}
         role="img"
-        aria-label="3D view of the colony: drag to orbit, scroll to zoom, right-drag to pan"
+        aria-label="3D view of the colony"
       />
     </div>
+  );
+}
+
+/** Flat top-down map (Canvas 2D): the whole colony at once. Click selects, drag paints. */
+export function WorldMapView({ attach, onResize, interaction, events }: ViewProps & { onResize: () => void }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const viewRef = useRef<WorldRenderer | null>(null);
+  const evRef = useRef(events);
+  evRef.current = events;
+  const modeRef = useRef(interaction);
+  modeRef.current = interaction;
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const view = new WorldRenderer(canvas);
+    viewRef.current = view;
+    attach(view);
+    const ro = new ResizeObserver(onResize);
+    ro.observe(canvas);
+    let painting = false, last = 0;
+    const paint = (e: PointerEvent, force: boolean) => {
+      const now = performance.now();
+      if (!force && now - last < 90) return;
+      const p = view.gridAt(e.clientX, e.clientY);
+      if (p) { last = now; evRef.current.onPaint?.(p.x, p.y); }
+    };
+    const down = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      if (modeRef.current.mode === 'paint') { painting = true; canvas.setPointerCapture(e.pointerId); paint(e, true); }
+      else {
+        const p = view.gridAt(e.clientX, e.clientY);
+        evRef.current.onSelectAnt?.(p ? view.nearestAnt(p.x, p.y, 2.5) : null);
+      }
+    };
+    const move = (e: PointerEvent) => { if (painting) paint(e, false); };
+    const up = (e: PointerEvent) => { if (painting) { painting = false; canvas.releasePointerCapture(e.pointerId); } };
+    canvas.addEventListener('pointerdown', down);
+    canvas.addEventListener('pointermove', move);
+    canvas.addEventListener('pointerup', up);
+    return () => {
+      ro.disconnect();
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      attach(null);
+    };
+  }, [attach, onResize]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className={`block h-full w-full ${interaction.mode === 'paint' ? 'cursor-crosshair' : 'cursor-pointer'}`}
+      role="img"
+      aria-label="Top-down map of the colony world"
+    />
   );
 }

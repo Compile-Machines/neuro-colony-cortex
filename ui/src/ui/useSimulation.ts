@@ -11,6 +11,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
   const workerRef = useRef<Worker | null>(null);
   const rendererRef = useRef<WorldDrawer | null>(null);
   const staticRef = useRef<StaticFrame | null>(null);
+  const brainRef = useRef<{ draw(f: LiveFrame): void } | null>(null);
   const frameRef = useRef<LiveFrame | null>(null);
   const layersRef = useRef<Layers>({ jobRings: true, pheromone: true, scent: false, water: true });
   const lastStats = useRef(0);
@@ -34,6 +35,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
       else {
         frameRef.current = m;
         rendererRef.current?.draw(m, layersRef.current);
+        brainRef.current?.draw(m);
         const now = performance.now();
         if (now - lastStats.current > 200 || !m.running) {
           lastStats.current = now;
@@ -58,6 +60,11 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     }
   }, []);
 
+  const attachBrain = useCallback((b: { draw(f: LiveFrame): void } | null) => {
+    brainRef.current = b;
+    if (b && frameRef.current) b.draw(frameRef.current);
+  }, []);
+
   const redraw = useCallback(() => {
     if (frameRef.current) rendererRef.current?.draw(frameRef.current, layersRef.current);
   }, []);
@@ -67,6 +74,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     error,
     info,
     attach,
+    attachBrain,
     layersRef,
     redraw,
     init: (run: RunRequest) => send({ type: 'init', run }),
