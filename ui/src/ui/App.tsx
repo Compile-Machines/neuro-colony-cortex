@@ -322,7 +322,45 @@ export function App() {
       <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${layout.split}fr) ${DIVIDER}px minmax(0, ${1 - layout.split}fr)` }}>
         <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
           {view === 'nest' ? (
-            <NestView attach={sim.attachNest} />
+            <>
+              <NestView attach={sim.attachNest} />
+              {(() => {
+                // Say why the nest might look empty: paused, switched off, or workers that cannot dig yet.
+                const untrained = brain === 'neural' && !loaded;
+                const busy = training.pretrain.status === 'running';
+                if (running && !untrained && s?.underground) return null;
+                return (
+                  <div className="absolute inset-x-3 top-14 mx-auto max-w-sm rounded-lg border border-line bg-surface/95 p-3 text-[13px] shadow-lg">
+                    {!s?.underground ? (
+                      <p>The nest is switched off. Choose a number of workers in the Nest underground panel.</p>
+                    ) : (
+                      <>
+                        {!running && <p className="mb-2">Paused. The workers only dig while the simulation runs.</p>}
+                        {untrained && (
+                          <p className="mb-2 text-muted">
+                            These workers have an untrained brain (random weights), so they barely dig and leave most soil lying in the
+                            tunnels. A pretrained brain digs shafts and hauls soil out to the mound.
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-1.5">
+                          {!running && <button className={btnPrimary} onClick={() => sim.play()}>Play</button>}
+                          {untrained &&
+                            (training.pretrained ? (
+                              <button className={running ? btnPrimary : btn} onClick={() => { loadBrain(training.pretrained); sim.play(); }}>
+                                Use pretrained brain
+                              </button>
+                            ) : (
+                              <button className={running ? btnPrimary : btn} disabled={busy} onClick={() => training.startPretrain(seed)}>
+                                {busy ? 'Pretraining...' : 'Pretrain (a few seconds)'}
+                              </button>
+                            ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
+            </>
           ) : view === '3d' ? (
             <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
           ) : (

@@ -35,7 +35,9 @@ export class NestRenderer {
   private frame: UndergroundFrame | null = null;
   private view = { ox: 0, oy: 0, s: 1, dpr: 1 };
   /** Zoom (1 = whole slice fits) and the slice point at the view centre, in cells. */
-  private zoom = 1;
+  /** Opens zoomed in on the nest itself; double-click returns here. */
+  private static readonly HOME_ZOOM = 1.8;
+  private zoom = NestRenderer.HOME_ZOOM;
   private center: { x: number; y: number } | null = null;
   private hover: number | null = null;
   /** Recent digs and dumps, flashed briefly where they happened. */
@@ -92,8 +94,8 @@ export class NestRenderer {
     const r = this.canvas.getBoundingClientRect();
     const { ox, oy, s, dpr } = this.view;
     const gx = ((clientX - r.left) * dpr - ox) / s, gy = ((clientY - r.top) * dpr - oy) / s;
-    const c = this.center ?? { x: f.width / 2, y: f.height / 2 };
-    const z = Math.min(8, Math.max(1, this.zoom * factor));
+    const c = this.center ?? { x: f.entranceX, y: f.ground + 14 };
+    const z = Math.min(8, Math.max(0.9, this.zoom * factor));
     const k = this.zoom / z;
     // Keep the grid point under the pointer where it is.
     this.center = { x: gx + (c.x - gx) * k, y: gy + (c.y - gy) * k };
@@ -106,13 +108,13 @@ export class NestRenderer {
     const f = this.frame;
     if (!f) return;
     const { s, dpr } = this.view;
-    const c = this.center ?? { x: f.width / 2, y: f.height / 2 };
+    const c = this.center ?? { x: f.entranceX, y: f.ground + 14 };
     this.center = { x: c.x - (dx * dpr) / s, y: c.y - (dy * dpr) / s };
     this.schedule();
   }
 
   resetView(): void {
-    this.zoom = 1;
+    this.zoom = NestRenderer.HOME_ZOOM;
     this.center = null;
     this.schedule();
   }
@@ -189,7 +191,8 @@ export class NestRenderer {
     ctx.fillRect(0, 0, cw, ch);
     if (!f) return;
     const s = Math.min(cw / f.width, ch / f.height) * this.zoom;
-    const c0 = this.center ?? { x: f.width / 2, y: f.height / 2 };
+    // Default view: centred on the entrance, the mound at the top.
+    const c0 = this.center ?? { x: f.entranceX, y: f.ground + 14 };
     // Keep the slice on screen when zoomed in.
     const hw = cw / 2 / s, hh = ch / 2 / s;
     const cx = f.width * s <= cw ? f.width / 2 : Math.min(f.width - hw, Math.max(hw, c0.x));
