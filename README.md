@@ -28,7 +28,10 @@ URL options: `?preset=stream&seed=7&ants=400&speed=3&autoplay=1`
 - **Workers:** each Web Worker loads its own engine instance. Nothing is shared
   between them, so results cannot depend on how many workers run.
 - **Zero-copy:** the page reads grid and ant arrays straight from engine memory.
-- **UI: TypeScript + React + Tailwind** (`ui/`) for panels only; the world is drawn on Canvas.
+- **UI: TypeScript + React + Tailwind** (`ui/`) for panels only.
+- **3D view: three.js (WebGL).** Procedural ant models drawn with GPU instancing (one draw
+  call for all ants); legs walk in a tripod gait driven by how far each ant really moved.
+  A flat 2D map view is kept as a toggle.
 
 ## Layout
 
@@ -43,7 +46,8 @@ URL options: `?preset=stream&seed=7&ants=400&speed=3&autoplay=1`
   - `ui/scripts/build-engine.mjs` compiles `engine/` to WebAssembly into `ui/src/engine/`
   - `ui/src/engine/` TypeScript wrapper for the engine and its WebAssembly test
   - `ui/src/workers/` simulation worker and its message protocol
-  - `ui/src/render/` Canvas world renderer; `ui/src/ui/` React shell
+  - `ui/src/render3d/` 3D world (`World3D.ts`) and the procedural ant model (`antModel.ts`)
+  - `ui/src/render/` 2D map renderer; `ui/src/ui/` React shell
 
 ## Build stages
 
