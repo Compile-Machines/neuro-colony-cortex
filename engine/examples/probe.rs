@@ -26,10 +26,11 @@ fn main() {
     while !p.step() {}
     let pre = p.brain.genome().to_vec();
     let untrained = Brain::random(&mut Rng::new(derive_seed(1, &[3]))).genome().to_vec();
-    for (name, g) in [("untrained", &untrained), ("pretrained", &pre)] {
-        for rate in [None, Some(0.0005), Some(0.002), Some(0.01)] {
-            let rs: Vec<Vec<u32>> = (1..=2).map(|s| run(g, rate, 100 + s)).collect();
-            println!("{name:10} rl {rate:?}: deliveries per 4 min {:?}", rs);
+    for (name, g) in [("pretrained", &pre)] { let _ = &untrained;
+        for rate in [None, Some(0.002), Some(0.004)] {
+            let rs: Vec<Vec<u32>> = (1..=3).map(|s| run(g, rate, 100 + s)).collect();
+            let mut col = [0u32; 5]; for r in &rs { for i in 0..5 { col[i] += r[i]; } }
+            println!("{name:10} rl {rate:?}: per 4 min {:?}  sum-over-seeds {:?}", rs, col);
         }
     }
 }
