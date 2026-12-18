@@ -1,0 +1,284 @@
+//! Builds a world from plain data. Lessons (later stages) change these fields;
+//! nothing here knows about a particular task such as dam building.
+//! Positions are fractions of the map (0..1).
+
+use serde::{Deserialize, Serialize};
+
+use crate::constants::{MAX_FOOD_PER_CELL, material};
+use crate::rng::Rng;
+use crate::world::{NestSite, World};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Terrain {
+    pub roughness: f64,
+    pub slope: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NestConfig {
+    pub x: f64,
+    pub y: f64,
+    pub radius: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoodConfig {
+    pub clusters: u32,
+    pub per_cluster: u32,
+    pub spread: f64,
+    pub min_nest_distance: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamConfig {
+    pub enabled: bool,
+    pub x: f64,
+    pub width: f64,
+    pub depth: f64,
+    /// Water added per source cell per tick.
+    pub flow: f64,
+    pub meander: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PondConfig {
+    pub enabled: bool,
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldConfig {
+    pub width: usize,
+    pub height: usize,
+    pub terrain: Terrain,
+    pub nest: NestConfig,
+    pub food: FoodConfig,
+    pub twigs: u32,
+    pub pebbles: u32,
+    pub walls: u32,
+    pub stream: StreamConfig,
+    pub pond: PondConfig,
+}
+
+impl WorldConfig {
+    /// Open field with food clusters, scattered material, a few walls and a pond.
+    pub fn foraging() -> Self {
+        Self {
+            width: 128,
+            height: 96,
+            terrain: Terrain { roughness: 0.25, slope: 0.0 },
+            nest: NestConfig { x: 0.3, y: 0.5, radius: 3 },
+            food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0 },
+            twigs: 60,
+            pebbles: 60,
+            walls: 6,
+            stream: StreamConfig { enabled: false, x: 0.65, width: 5.0, depth: 0.6, flow: 0.012, meander: 4.0 },
+            pond: PondConfig { enabled: true, x: 0.75, y: 0.25, radius: 7.0 },
+        }
+    }
+
+    /// Steep valley with a stream running top to bottom and plenty of loose material.
+    /// The water model moves water in proportion to height difference, so the
+    /// valley must be steep enough for the channel to carry the inflow.
+    pub fn stream() -> Self {
+        Self {
+            width: 128,
+            height: 96,
+            terrain: Terrain { roughness: 0.2, slope: 4.0 },
+            nest: NestConfig { x: 0.22, y: 0.5, radius: 3 },
+            food: FoodConfig { clusters: 3, per_cluster: 30, spread: 3.0, min_nest_distance: 16.0 },
+            twigs: 220,
+            pebbles: 220,
+            walls: 0,
+            stream: StreamConfig { enabled: true, x: 0.62, width: 5.0, depth: 0.6, flow: 0.012, meander: 4.0 },
+            pond: PondConfig { enabled: false, x: 0.5, y: 0.5, radius: 6.0 },
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Preset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub config: WorldConfig,
+}
+
+pub fn presets() -> Vec<Preset> {
+    vec![
+        Preset { id: "foraging", label: "Open field (food, pond)", config: WorldConfig::foraging() },
+        Preset { id: "stream", label: "Stream valley (water, material)", config: WorldConfig::stream() },
+    ]
+}
+
+/// Smooth random terrain: bilinear interpolation of a coarse random grid.
+fn value_noise(rng: &mut Rng, w: usize, h: usize, cell: f64) -> Vec<f64> {
+    let gw = (w as f64 / cell).ceil() as usize + 2;
+    let gh = (h as f64 / cell).ceil() as usize + 2;
+    let g: Vec<f64> = (0..gw * gh).map(|_| rng.next_f64()).collect();
+    let mut out = vec![0.0; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f64 / cell, y as f64 / cell);
+            let (x0, y0) = (fx as usize, fy as usize);
+            let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
+            let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+            let a = g[y0 * gw + x0];
+            let b = g[y0 * gw + x0 + 1];
+            let c = g[(y0 + 1) * gw + x0];
+            let d = g[(y0 + 1) * gw + x0 + 1];
+            out[y * w + x] = a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+        }
+    }
+    out
+}
+
+pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
+    let mut rng = Rng::new(seed);
+    let (w, h) = (cfg.width.clamp(16, 512), cfg.height.clamp(16, 512));
+    let mut world = World::new(w, h);
+
+    // Terrain: noise plus an optional north-to-south slope (high at the top).
+    let n1 = value_noise(&mut rng, w, h, 16.0);
+    let n2 = value_noise(&mut rng, w, h, 6.0);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            world.elevation[i] = ((n1[i] * 0.75 + n2[i] * 0.25) * cfg.terrain.roughness
+                + cfg.terrain.slope * (1.0 - y as f64 / (h - 1) as f64)) as f32;
+        }
+    }
+
+    // Stream: a carved, meandering channel; source along the top row, drain along the bottom.
+    let mut channel = vec![0u8; w * h];
+    if cfg.stream.enabled {
+        let phase = rng.range(0.0, core::f64::consts::TAU);
+        let half = cfg.stream.width / 2.0;
+        for y in 0..h {
+            let cx = cfg.stream.x * w as f64 + libm::sin(y as f64 * 0.07 + phase) * cfg.stream.meander;
+            for x in 0..w {
+                let dist = (x as f64 + 0.5 - cx).abs();
+                let i = y * w + x;
+                if dist <= half {
+                    channel[i] = 1;
+                    world.elevation[i] -= cfg.stream.depth as f32;
+                    if y == 0 {
+                        world.water_sources.push(i as u32);
+                    }
+                    if y == h - 1 {
+                        world.water_drain[i] = 1;
+                    }
+                } else if dist <= half + 3.0 {
+                    // Banks rise a little so water stays in the channel until blocked.
+                    world.elevation[i] += (0.3 * (1.0 - (dist - half) / 3.0)) as f32;
+                }
+            }
+        }
+        world.water_source_rate = cfg.stream.flow as f32;
+    }
+
+    // Pond: a hollow pre-filled with still water.
+    let mut pond = vec![0u8; w * h];
+    if cfg.pond.enabled {
+        let (px, py, r) = (cfg.pond.x * w as f64, cfg.pond.y * h as f64, cfg.pond.radius);
+        for y in 0..h {
+            for x in 0..w {
+                let d = libm::hypot(x as f64 + 0.5 - px, y as f64 + 0.5 - py);
+                if d < r {
+                    let i = y * w + x;
+                    let depth = 0.5 * (1.0 - d / r);
+                    world.elevation[i] -= depth as f32;
+                    world.water[i] = (depth * 0.9) as f32;
+                    pond[i] = 1;
+                }
+            }
+        }
+    }
+
+    // Nest.
+    let nx = (cfg.nest.x * w as f64) as i32;
+    let ny = (cfg.nest.y * h as f64) as i32;
+    let nr = cfg.nest.radius.max(1);
+    world.nests.push(NestSite { id: 1, x: nx as f32 + 0.5, y: ny as f32 + 0.5, radius: nr as f32 });
+    for y in (ny - nr)..=(ny + nr) {
+        for x in (nx - nr)..=(nx + nr) {
+            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+                continue;
+            }
+            if libm::hypot(f64::from(x - nx), f64::from(y - ny)) <= f64::from(nr) {
+                world.nest[y as usize * w + x as usize] = 1;
+            }
+        }
+    }
+    let near_nest = |x: i32, y: i32, extra: f64| libm::hypot(f64::from(x - nx), f64::from(y - ny)) < f64::from(nr) + extra;
+
+    // Walls: short straight segments, kept away from nest and water.
+    for _ in 0..cfg.walls {
+        let horizontal = rng.chance(0.5);
+        let len = 6 + rng.int(10);
+        let (sx, sy) = (rng.int(w), rng.int(h));
+        for t in 0..len {
+            let (x, y) = if horizontal { (sx + t, sy) } else { (sx, sy + t) };
+            if x >= w || y >= h {
+                break;
+            }
+            let i = y * w + x;
+            if channel[i] != 0 || pond[i] != 0 || near_nest(x as i32, y as i32, 6.0) {
+                continue;
+            }
+            world.wall[i] = 1;
+        }
+    }
+
+    let blocked = |world: &World, i: usize| channel[i] != 0 || pond[i] != 0 || world.wall[i] != 0 || world.nest[i] != 0;
+
+    // Food clusters, away from the nest.
+    for _ in 0..cfg.food.clusters {
+        let (mut cx, mut cy) = (0.0, 0.0);
+        for _ in 0..50 {
+            cx = rng.range(4.0, w as f64 - 4.0);
+            cy = rng.range(4.0, h as f64 - 4.0);
+            let far = libm::hypot(cx - f64::from(nx), cy - f64::from(ny)) >= cfg.food.min_nest_distance;
+            if far && !blocked(&world, cy as usize * w + cx as usize) {
+                break;
+            }
+        }
+        for _ in 0..cfg.food.per_cluster {
+            let x = libm::floor(cx + rng.normal() * cfg.food.spread);
+            let y = libm::floor(cy + rng.normal() * cfg.food.spread);
+            if x < 0.0 || y < 0.0 || x >= w as f64 || y >= h as f64 {
+                continue;
+            }
+            let i = y as usize * w + x as usize;
+            if blocked(&world, i) || world.food[i] >= MAX_FOOD_PER_CELL {
+                continue;
+            }
+            world.food[i] += 1;
+        }
+    }
+
+    // Loose building material scattered on dry, open ground.
+    for (kind, count) in [(material::TWIG, cfg.twigs), (material::PEBBLE, cfg.pebbles)] {
+        let mut placed = 0;
+        let mut tries = 0;
+        while placed < count && tries < count * 20 {
+            tries += 1;
+            let i = rng.int(w * h);
+            if blocked(&world, i) || world.food[i] != 0 || world.material_count[i] != 0 {
+                continue;
+            }
+            world.material_type[i] = kind;
+            world.material_count[i] = 1;
+            placed += 1;
+        }
+    }
+
+    world
+}

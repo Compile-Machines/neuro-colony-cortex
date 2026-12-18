@@ -1,0 +1,306 @@
+//! Ant bodies: what they sense and how their decisions change the world.
+//! All ants are stored as parallel arrays ("structure of arrays") for speed.
+
+use core::f32::consts::PI;
+
+use crate::constants::*;
+use crate::rng::Rng;
+use crate::world::World;
+
+/// What each ant senses, normalised to roughly -1..1.
+pub const INPUT_NAMES: [&str; 13] = [
+    "pheromone left",
+    "pheromone center",
+    "pheromone right",
+    "food smell",
+    "nest direction (side)",
+    "nest direction (ahead)",
+    "nest distance",
+    "carrying",
+    "nearby ants",
+    "water nearby",
+    "material nearby",
+    "wall height ahead",
+    "colony signal",
+];
+pub const N_INPUTS: usize = INPUT_NAMES.len();
+
+/// What each ant decides. Turn is -1..1, the rest 0..1; actions fire above 0.5.
+pub const OUTPUT_NAMES: [&str; 6] = ["turn", "speed", "release pheromone", "pick up", "drop", "push"];
+pub const N_OUTPUTS: usize = OUTPUT_NAMES.len();
+pub mod out {
+    pub const TURN: usize = 0;
+    pub const SPEED: usize = 1;
+    pub const PHEROMONE: usize = 2;
+    pub const PICK_UP: usize = 3;
+    pub const DROP: usize = 4;
+    pub const PUSH: usize = 5;
+}
+
+#[derive(Clone)]
+pub struct Ants {
+    pub count: usize,
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
+    pub heading: Vec<f32>,
+    pub carrying: Vec<u8>,
+    pub job: Vec<u8>,
+    pub alive: Vec<u8>,
+    /// count * N_INPUTS
+    pub inputs: Vec<f32>,
+    /// count * N_OUTPUTS
+    pub outputs: Vec<f32>,
+    /// Colony signal fed back to each ant (0 until the colony brain exists).
+    pub colony_signal: Vec<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Metrics {
+    pub food_delivered: u32,
+    pub food_picked_up: u32,
+    pub material_picked_up: u32,
+    pub material_dropped: u32,
+    pub material_pushed: u32,
+    pub blocked_moves: u32,
+    pub water_sourced: f64,
+    pub water_drained: f64,
+    pub water_evaporated: f64,
+}
+
+impl Ants {
+    pub fn new(count: usize) -> Self {
+        Self {
+            count,
+            x: vec![0.0; count],
+            y: vec![0.0; count],
+            heading: vec![0.0; count],
+            carrying: vec![0; count],
+            job: vec![0; count],
+            alive: vec![0; count],
+            inputs: vec![0.0; count * N_INPUTS],
+            outputs: vec![0.0; count * N_OUTPUTS],
+            colony_signal: vec![0.0; count],
+        }
+    }
+
+    /// Place ants on random cells of nest 1, with random headings.
+    pub fn spawn(w: &World, count: usize, rng: &mut Rng) -> Self {
+        let mut ants = Self::new(count);
+        let cells: Vec<usize> = (0..w.size).filter(|&i| w.nest[i] == 1).collect();
+        for a in 0..count {
+            let c = if cells.is_empty() { w.size / 2 } else { cells[rng.int(cells.len())] };
+            ants.x[a] = (c % w.width) as f32 + rng.next_f32();
+            ants.y[a] = (c / w.width) as f32 + rng.next_f32();
+            ants.heading[a] = rng.range(-f64::from(PI), f64::from(PI)) as f32;
+            ants.alive[a] = 1;
+        }
+        ants
+    }
+}
+
+/// Living ants per cell, for the "nearby ants" sense.
+pub fn build_occupancy(w: &World, ants: &Ants, occ: &mut [u16]) {
+    occ.fill(0);
+    for a in 0..ants.count {
+        if ants.alive[a] == 0 {
+            continue;
+        }
+        if let Some(c) = w.cell_at(ants.x[a], ants.y[a]) {
+            occ[c] = occ[c].saturating_add(1);
+        }
+    }
+}
+
+#[inline]
+fn wrap_angle(mut a: f32) -> f32 {
+    while a > PI { a -= 2.0 * PI; }
+    while a < -PI { a += 2.0 * PI; }
+    a
+}
+
+const PHER_SENSE_DIST: f32 = 2.0;
+const PHER_SENSE_ANGLE: f32 = 0.7;
+
+/// Fill each ant's input vector from what is physically around it.
+pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
+    let nest = &w.nests[0];
+    let width = w.width as i32;
+    let height = w.height as i32;
+    for a in 0..ants.count {
+        let o = a * N_INPUTS;
+        if ants.alive[a] == 0 {
+            ants.inputs[o..o + N_INPUTS].fill(0.0);
+            continue;
+        }
+        let (x, y, h) = (ants.x[a], ants.y[a], ants.heading[a]);
+        let inp = &mut ants.inputs[o..o + N_INPUTS];
+
+        for s in 0..3 {
+            let ang = h + (s as f32 - 1.0) * PHER_SENSE_ANGLE;
+            let p = match w.cell_at(x + libm::cosf(ang) * PHER_SENSE_DIST, y + libm::sinf(ang) * PHER_SENSE_DIST) {
+                Some(c) if w.wall[c] == 0 => w.pheromone[c],
+                _ => 0.0,
+            };
+            inp[s] = p / (p + 3.0);
+        }
+
+        let (ch, sh) = (libm::cosf(h), libm::sinf(h));
+        let sc = w.cell_at(x + ch * 1.5, y + sh * 1.5).map_or(0.0, |c| w.scent[c]);
+        inp[3] = sc / (sc + 1.0);
+
+        let (dx, dy) = (nest.x - x, nest.y - y);
+        let rel = wrap_angle(libm::atan2f(dy, dx) - h);
+        inp[4] = libm::sinf(rel);
+        inp[5] = libm::cosf(rel);
+        inp[6] = ((dx * dx + dy * dy).sqrt() / 64.0).min(1.0);
+
+        inp[7] = match ants.carrying[a] {
+            carry::NONE => 0.0,
+            carry::FOOD => 1.0,
+            _ => -1.0,
+        };
+
+        // 3x3 neighbourhood: ants, water, material.
+        let (cx, cy) = (x as i32, y as i32);
+        let (mut n_ants, mut wet, mut mat) = (0u32, 0u32, 0u32);
+        for yy in (cy - 1)..=(cy + 1) {
+            if yy < 0 || yy >= height { continue; }
+            for xx in (cx - 1)..=(cx + 1) {
+                if xx < 0 || xx >= width { continue; }
+                let i = (yy * width + xx) as usize;
+                n_ants += u32::from(occ[i]);
+                if w.water[i] > 0.02 { wet += 1; }
+                if w.material_count[i] != 0 { mat += 1; }
+            }
+        }
+        inp[8] = (n_ants.saturating_sub(1) as f32 / 8.0).min(1.0);
+        inp[9] = wet as f32 / 9.0;
+        inp[10] = mat as f32 / 9.0;
+
+        // Obstacle ahead: walls and the map edge are full height, stacked material partial.
+        inp[11] = match w.cell_at(x + ch, y + sh) {
+            None => 1.0,
+            Some(c) if w.wall[c] != 0 => 1.0,
+            Some(c) => f32::from(w.material_count[c]) / f32::from(MAX_STACK),
+        };
+
+        inp[12] = ants.colony_signal[a];
+    }
+}
+
+/// Apply each ant's outputs: turn, lay pheromone, pick up / drop / push, move.
+/// Ants are processed in index order, so results are deterministic.
+pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
+    for a in 0..ants.count {
+        if ants.alive[a] == 0 {
+            continue;
+        }
+        let o = &ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS];
+        let (turn, speed) = (o[out::TURN].clamp(-1.0, 1.0), o[out::SPEED].clamp(0.0, 1.0));
+        let (ph, pick, drop, push) = (o[out::PHEROMONE], o[out::PICK_UP], o[out::DROP], o[out::PUSH]);
+
+        let h = wrap_angle(ants.heading[a] + turn * ANT_MAX_TURN);
+        ants.heading[a] = h;
+        let (x, y) = (ants.x[a], ants.y[a]);
+        let Some(here) = w.cell_at(x, y) else { continue };
+        let (ch, sh) = (libm::cosf(h), libm::sinf(h));
+        let ahead = w.cell_at(x + ch, y + sh);
+        let mut built = false;
+
+        if ph > 0.5 {
+            w.pheromone[here] = (w.pheromone[here] + PHEROMONE_DEPOSIT * ph).min(PHEROMONE_MAX);
+        }
+
+        let holding = ants.carrying[a];
+        if holding != carry::NONE {
+            if drop > 0.5 {
+                if holding == carry::FOOD {
+                    if w.nest[here] != 0 {
+                        m.food_delivered += 1;
+                        ants.carrying[a] = carry::NONE;
+                    } else if w.food[here] < MAX_FOOD_PER_CELL {
+                        w.food[here] += 1;
+                        ants.carrying[a] = carry::NONE;
+                    }
+                } else {
+                    let kind = if holding == carry::TWIG { material::TWIG } else { material::PEBBLE };
+                    // Drop in front if possible, else where the ant stands.
+                    for c in [ahead, Some(here)].into_iter().flatten() {
+                        if w.wall[c] != 0 || w.nest[c] != 0 {
+                            continue;
+                        }
+                        let n = w.material_count[c];
+                        if n == 0 || (w.material_type[c] == kind && n < MAX_STACK) {
+                            w.material_type[c] = kind;
+                            w.material_count[c] = n + 1;
+                            ants.carrying[a] = carry::NONE;
+                            m.material_dropped += 1;
+                            built = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if pick > 0.5 && pick >= push {
+            for c in [Some(here), ahead].into_iter().flatten() {
+                if w.food[c] != 0 {
+                    w.food[c] -= 1;
+                    ants.carrying[a] = carry::FOOD;
+                    m.food_picked_up += 1;
+                    break;
+                }
+                if w.material_count[c] != 0 {
+                    ants.carrying[a] = if w.material_type[c] == material::TWIG { carry::TWIG } else { carry::PEBBLE };
+                    w.material_count[c] -= 1;
+                    if w.material_count[c] == 0 {
+                        w.material_type[c] = material::NONE;
+                    }
+                    m.material_picked_up += 1;
+                    built = true;
+                    break;
+                }
+            }
+        } else if push > 0.5 {
+            // Shove one unit from the cell ahead one more cell forward.
+            if let (Some(src), Some(dest)) = (ahead, w.cell_at(x + ch * 2.0, y + sh * 2.0)) {
+                if w.material_count[src] != 0 && dest != src && w.wall[dest] == 0 && w.nest[dest] == 0 {
+                    let kind = w.material_type[src];
+                    let n = w.material_count[dest];
+                    if n == 0 || (w.material_type[dest] == kind && n < MAX_STACK) {
+                        w.material_type[dest] = kind;
+                        w.material_count[dest] = n + 1;
+                        w.material_count[src] -= 1;
+                        if w.material_count[src] == 0 {
+                            w.material_type[src] = material::NONE;
+                        }
+                        m.material_pushed += 1;
+                        built = true;
+                    }
+                }
+            }
+        }
+
+        // Move. Walls, the map edge and deep water block movement.
+        if speed > 0.0 {
+            let (nx, ny) = (x + ch * speed * ANT_MAX_SPEED, y + sh * speed * ANT_MAX_SPEED);
+            match w.cell_at(nx, ny) {
+                Some(c) if w.wall[c] == 0 && (c == here || w.water[c] <= WADE_DEPTH) => {
+                    ants.x[a] = nx;
+                    ants.y[a] = ny;
+                }
+                _ => m.blocked_moves += 1,
+            }
+        }
+
+        let now = ants.carrying[a];
+        ants.job[a] = if now == carry::FOOD {
+            job::CARRYING
+        } else if now != carry::NONE || built {
+            job::BUILDING
+        } else if speed < 0.15 {
+            job::RESTING
+        } else {
+            job::SEARCHING
+        };
+    }
+}
