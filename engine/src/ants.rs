@@ -288,13 +288,38 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
 
         // Move. Walls, the map edge and deep water block movement.
         if speed > 0.0 {
-            let (nx, ny) = (x + ch * speed * ANT_MAX_SPEED, y + sh * speed * ANT_MAX_SPEED);
-            match w.cell_at(nx, ny) {
-                Some(c) if w.wall[c] == 0 && (c == here || w.water[c] <= WADE_DEPTH) => {
-                    ants.x[a] = nx;
-                    ants.y[a] = ny;
+            let passable = |px: f32, py: f32| match w.cell_at(px, py) {
+                Some(c) => w.wall[c] == 0 && (c == here || w.water[c] <= WADE_DEPTH),
+                None => false,
+            };
+            let (dx, dy) = (ch * speed * ANT_MAX_SPEED, sh * speed * ANT_MAX_SPEED);
+            if passable(x + dx, y + dy) {
+                ants.x[a] = x + dx;
+                ants.y[a] = y + dy;
+            } else {
+                // Body contact (physics, not a decision): the body slides along the obstacle and
+                // lines up with it, the way a real ant is deflected, instead of pushing in place.
+                m.blocked_moves += 1;
+                let slide_x = dx.abs() >= 1e-4 && passable(x + dx, y);
+                let slide_y = dy.abs() >= 1e-4 && passable(x, y + dy);
+                if slide_x && (!slide_y || dx.abs() >= dy.abs()) {
+                    ants.x[a] = x + dx;
+                    ants.heading[a] = if dx > 0.0 { 0.0 } else { core::f32::consts::PI };
+                } else if slide_y {
+                    ants.y[a] = y + dy;
+                    ants.heading[a] = if dy > 0.0 { core::f32::consts::FRAC_PI_2 } else { -core::f32::consts::FRAC_PI_2 };
+                } else {
+                    // Dead end: the body turns toward whichever side is open (right if both or neither).
+                    let side = |s: f32| passable(x + libm::cosf(h + s) , y + libm::sinf(h + s));
+                    let turn = if side(core::f32::consts::FRAC_PI_2) {
+                        core::f32::consts::FRAC_PI_2
+                    } else if side(-core::f32::consts::FRAC_PI_2) {
+                        -core::f32::consts::FRAC_PI_2
+                    } else {
+                        core::f32::consts::PI
+                    };
+                    ants.heading[a] = wrap_angle(h + turn);
                 }
-                _ => m.blocked_moves += 1,
             }
         }
 

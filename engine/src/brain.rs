@@ -11,6 +11,7 @@
 //! evolution can tune how ants signal each other.
 
 use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS};
+use crate::constants::NEURAL_NOISE;
 use crate::controller::Controller;
 use crate::rng::Rng;
 
@@ -43,12 +44,14 @@ impl Brain {
                 *v = rng.normal() as f32 * scale;
             }
         };
-        fill(W_IN, W_REC, 1.0 / (N_INPUTS as f32).sqrt() * 1.5, rng);
-        fill(W_REC, B_H, 1.0 / (N_HIDDEN as f32).sqrt(), rng);
-        fill(B_H, TAU, 0.3, rng);
+        // Small random start: neurons sit in their responsive range instead of saturating, so
+        // senses and spontaneous activity both move behaviour. Evolution can grow any weight.
+        fill(W_IN, W_REC, 1.0 / (N_INPUTS as f32).sqrt(), rng);
+        fill(W_REC, B_H, 0.8 / (N_HIDDEN as f32).sqrt(), rng);
+        fill(B_H, TAU, 0.1, rng);
         fill(TAU, W_OUT, 1.0, rng);
-        fill(W_OUT, B_OUT, 1.0 / (N_HIDDEN as f32).sqrt() * 1.5, rng);
-        fill(B_OUT, COLONY, 0.5, rng);
+        fill(W_OUT, B_OUT, 1.0 / (N_HIDDEN as f32).sqrt(), rng);
+        fill(B_OUT, COLONY, 0.3, rng);
         // Colony-neuron genes start neutral (mid-range); evolution moves them.
         Self { genome: g }
     }
@@ -57,12 +60,17 @@ impl Brain {
         (genome.len() == GENOME_LEN && genome.iter().all(|v| v.is_finite())).then_some(Self { genome })
     }
 
-    /// One step for one ant. Updates `hidden` in place and writes `out`.
+    /// One noise-free step for one ant. Updates `hidden` in place and writes `out`.
     pub fn forward(&self, x: &[f32], hidden: &mut [f32], out: &mut [f32]) {
+        self.forward_noisy(x, hidden, out, &[0.0; N_HIDDEN]);
+    }
+
+    /// One step with `noise[j]` added to memory neuron j's input (spontaneous activity).
+    pub fn forward_noisy(&self, x: &[f32], hidden: &mut [f32], out: &mut [f32], noise: &[f32]) {
         let g = &self.genome;
         let mut next = [0.0f32; N_HIDDEN];
         for (j, n) in next.iter_mut().enumerate() {
-            let mut z = g[B_H + j];
+            let mut z = g[B_H + j] + noise[j];
             let wi = &g[W_IN + j * N_INPUTS..W_IN + (j + 1) * N_INPUTS];
             for k in 0..N_INPUTS {
                 z += wi[k] * x[k];
@@ -121,15 +129,21 @@ impl Controller for NeuralController {
         &self.label
     }
 
-    fn compute(&mut self, ants: &mut Ants, _rng: &mut Rng) {
+    fn compute(&mut self, ants: &mut Ants, rng: &mut Rng) {
+        // Uniform noise with standard deviation NEURAL_NOISE (cheaper than Gaussian, same effect here).
+        let amp = NEURAL_NOISE * 3f32.sqrt();
+        let mut noise = [0.0f32; N_HIDDEN];
         for a in 0..ants.count {
             if ants.alive[a] == 0 {
                 continue;
             }
+            for v in &mut noise {
+                *v = (rng.next_f32() * 2.0 - 1.0) * amp;
+            }
             let x = &ants.inputs[a * N_INPUTS..(a + 1) * N_INPUTS];
             let h = &mut ants.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
             let o = &mut ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS];
-            self.brain.forward(x, h, o);
+            self.brain.forward_noisy(x, h, o, &noise);
         }
     }
 

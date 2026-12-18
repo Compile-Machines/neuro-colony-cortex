@@ -38,5 +38,8 @@ pub const PERMEABILITY: [[f32; 4]; 3] = [
 
 pub const ANT_MAX_SPEED: f32 = 0.6; // cells per tick
 pub const ANT_MAX_TURN: f32 = 0.5; // radians per tick
+/// Spontaneous activity of each memory neuron per tick (uniform noise, this standard deviation).
+/// Real neurons are noisy: identical wiring never gives identical ants. Seeded, so runs repeat.
+pub const NEURAL_NOISE: f32 = 0.35;
 pub const PHEROMONE_DEPOSIT: f32 = 1.0;
 pub const PHEROMONE_MAX: f32 = 20.0;
