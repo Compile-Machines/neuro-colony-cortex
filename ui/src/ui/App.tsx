@@ -8,6 +8,7 @@ import { BrainView } from './BrainView';
 import { btn, Panel, Row, Segmented, Toggle } from './controls';
 import { Inspector } from './Inspector';
 import { LearningPanel } from './LearningPanel';
+import { Splitter } from './Splitter';
 import { type BrainRecord, useTraining } from './useTraining';
 import { useSimulation } from './useSimulation';
 import { World3DView, WorldMapView } from './WorldView';
@@ -60,6 +61,15 @@ export function App() {
   const [removePct, setRemovePct] = useState(30);
   const [selected, setSelected] = useState<number | null>(params.get('ant') !== null ? Number(params.get('ant')) : null);
   const [follow, setFollow] = useState(params.get('follow') === '1');
+  /** Share of the centre given to the world view (the brain view gets the rest). Remembered. */
+  const [split, setSplitState] = useState(() => {
+    const v = Number(localStorage.getItem('split'));
+    return v >= 0.2 && v <= 0.8 ? v : 0.5;
+  });
+  const setSplit = (v: number) => {
+    setSplitState(v);
+    localStorage.setItem('split', String(v));
+  };
 
   const setup = (kind = brain, b = loaded): RunRequest => ({
     presetId: preset,
@@ -233,7 +243,7 @@ export function App() {
       </aside>
 
       {/* Center: colony world and brain side by side */}
-      <main className="grid min-h-0 grid-cols-2 gap-2">
+      <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${split}fr) 12px minmax(0, ${1 - split}fr)` }}>
         <div className="relative min-h-0 overflow-hidden rounded-md border border-lab-line bg-black">
           {view === '3d' ? (
             <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
@@ -268,6 +278,7 @@ export function App() {
           )}
         </div>
 
+        <Splitter value={split} onChange={setSplit} label="Resize world and brain views" />
         <div className="relative min-h-0 overflow-hidden rounded-md border border-lab-line bg-black">
           <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
           <div className="pointer-events-none absolute top-2 left-3 text-xs text-lab-muted">
