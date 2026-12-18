@@ -678,7 +678,8 @@ export class World3D {
     }
     const x = this.shown.x[a], y = this.shown.y[a], h = this.shown.h[a];
     const g = this.heightAt(x, y);
-    this.marker.visible = true;
+    // In the chase view the ant is already centre-frame; the cone would block it.
+    this.marker.visible = !this.follow;
     this.marker.position.set(x, g + 1.3 + Math.sin(performance.now() / 300) * 0.12, y);
     if (this.follow) {
       // Low chase camera behind the ant, like a close-up nature shot.

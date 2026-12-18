@@ -6,34 +6,60 @@ import type { LiveFrame } from '../workers/protocol';
 /**
  * The colony as one brain, in 3D.
  *
- * Every ant is a small cluster of its own 31 neurons (13 sense, 12 hidden
- * memory, 6 action) around a central "colony neuron". Clusters sit inside a
- * two-lobed brain shape. Encounter links between ants are drawn between
- * colony neurons.
+ * Every ant is a small cluster of its own 32 neurons: 13 sense (blue), 12
+ * hidden memory (violet), 6 action (gold) and its colony neuron (job colour).
+ *
+ * Layout is topographic, like the body maps found in real brains: the colony
+ * map is warped onto a two-lobed brain shape, so each ant's cluster sits where
+ * the ant is and drifts with it. Ants that touch are neighbours here too, so
+ * their encounter links are short, and crowds (such as the nest) show up as
+ * dense regions.
  *
  * Honesty rules (from the spec):
  * - A neuron's brightness is its real value in the latest frame. Inactive
  *   neurons stay dim. Nothing here invents activity.
- * - A pulse is spawned only when the engine reports a real spike carried on
- *   a link in that tick, and then travels along the link.
+ * - A pulse is spawned only when the engine reports a real spike carried on a
+ *   link in that tick, then travels along it.
  * - The only easing is a short glow after a real spike, so a one-tick event
- *   is visible to the eye.
+ *   is visible, and an exposure that scales with colony size so overlapping
+ *   points don't saturate.
  */
 
 const N_IN = 13, N_HID = 12, N_OUT = 6;
-const PER_ANT = N_IN + N_HID + N_OUT + 1; // + colony neuron
+const PER_ANT = N_IN + N_HID + N_OUT + 1;
 const MAX_LINKS = 12_000;
 const MAX_PULSES = 6_000;
 const PULSE_MS = 380;
 const FLASH_MS = 260;
+const CLUSTER_R = 0.32;
 
 const COL_IN = new THREE.Color(0x4fa3ff);
 const COL_HID = new THREE.Color(0xc58bff);
 const COL_OUT = new THREE.Color(0xffd27a);
 const JOB = JOB_COLORS.map((c) => new THREE.Color(c));
 const DIM = 0.04;
-/** Overall glow level: points add up where they overlap, so keep each one modest. */
-const GAIN = 0.95;
+
+// Brain silhouette: two lobes and a central band (scene units).
+const LOBES = [
+  { cx: -4.8, rx: 4.8, ry: 4.4, rz: 4.0, cy: 0 },
+  { cx: 4.8, rx: 4.8, ry: 4.4, rz: 4.0, cy: 0 },
+  { cx: 0, rx: 6.4, ry: 2.4, rz: 3.0, cy: -0.8 },
+];
+const HALF_W = 9.6;
+
+/** Vertical extent [lo, hi] and depth of the silhouette at x. */
+function profile(x: number): { lo: number; hi: number; depth: number } {
+  let lo = 0, hi = 0, depth = 0.4;
+  for (const l of LOBES) {
+    const u = (x - l.cx) / l.rx;
+    if (Math.abs(u) >= 1) continue;
+    const k = Math.sqrt(1 - u * u);
+    lo = Math.min(lo, l.cy - l.ry * k);
+    hi = Math.max(hi, l.cy + l.ry * k);
+    depth = Math.max(depth, l.rz * k);
+  }
+  return { lo, hi, depth };
+}
 
 function hash01(i: number, salt: number): number {
   let h = Math.imul(i ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b);
@@ -41,13 +67,6 @@ function hash01(i: number, salt: number): number {
   h = Math.imul(h, 0xc2b2ae35);
   h ^= h >>> 16;
   return (h >>> 0) / 4294967296;
-}
-
-/** Inside a stylised brain: two lobes and a central band. */
-function inBrain(x: number, y: number, z: number): boolean {
-  const lobe = (cx: number) => ((x - cx) / 4.6) ** 2 + (y / 4.4) ** 2 + (z / 4.0) ** 2 <= 1;
-  const centre = (x / 6.2) ** 2 + ((y + 0.8) / 2.3) ** 2 + (z / 3.0) ** 2 <= 1;
-  return lobe(-4.6) || lobe(4.6) || centre;
 }
 
 /** Points on a sphere shell (Fibonacci spiral), for neuron layers inside a cluster. */
@@ -69,7 +88,7 @@ const vertexShader = /* glsl */ `
   void main() {
     vColor = aColor;
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = aSize * uScale / -mv.z;
+    gl_PointSize = max(1.0, aSize * uScale / -mv.z);
     gl_Position = projectionMatrix * mv;
   }`;
 const fragmentShader = /* glsl */ `
@@ -86,7 +105,7 @@ function pointsMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader,
     fragmentShader,
-    uniforms: { uScale: { value: 300 } },
+    uniforms: { uScale: { value: 600 } },
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
@@ -106,14 +125,25 @@ export class Brain3D {
   private disposed = false;
 
   private antCount = 0;
-  private nodes: THREE.Vector3[] = []; // colony-neuron centre per ant
+  private offsets = new Float32Array(0); // per-neuron offset inside its ant's cluster
+  private node = new Float32Array(0); // current cluster centre per ant (x, y, z)
+  private target = new Float32Array(0); // where the ant's position says it should be
+  private snap = true;
   private points: THREE.Points | null = null;
+  private posAttr: THREE.BufferAttribute | null = null;
   private colorAttr: THREE.BufferAttribute | null = null;
+  private gain = 1;
+
   private links: THREE.InstancedMesh;
+  private linkA = new Uint32Array(0);
+  private linkB = new Uint32Array(0);
+  private linkThick = new Float32Array(0);
+  private linkCount = 0;
   private pulses: THREE.Points;
   private pulsePos: THREE.BufferAttribute;
   private pulseList: { a: number; b: number; t0: number }[] = [];
   private flashAt = new Float64Array(0);
+
   private frame: LiveFrame | null = null;
   private selected: number | null = null;
   private highlight: THREE.Mesh;
@@ -124,16 +154,16 @@ export class Brain3D {
   private downAt: { x: number; y: number } | null = null;
   private homeDist = 30;
   private placed = false;
+  private height = 600;
 
   constructor(private canvas: HTMLCanvasElement, private events: BrainEvents = {}) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.scene.background = new THREE.Color(0x000000);
-    this.camera.position.set(0, 4, 26);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.autoRotate = true;
-    this.controls.autoRotateSpeed = 0.35;
+    this.controls.autoRotateSpeed = 0.3;
     this.controls.minDistance = 1;
     this.controls.maxDistance = 120;
     this.controls.addEventListener('start', () => {
@@ -141,12 +171,12 @@ export class Brain3D {
       this.camGoal = null;
     });
 
-    // Links: thin cylinders, thickness = how often used, brightness = signal now.
+    // Links: thin cylinders. Thickness = how often used; brightness = signal now.
     const lg = new THREE.CylinderGeometry(1, 1, 1, 4, 1, true);
     lg.translate(0, 0.5, 0);
     this.links = new THREE.InstancedMesh(
       lg,
-      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
       MAX_LINKS,
     );
     this.links.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_LINKS * 3), 3);
@@ -155,21 +185,46 @@ export class Brain3D {
     this.links.count = 0;
     this.scene.add(this.links);
 
-    // Pulses travelling along links.
     const pg = new THREE.BufferGeometry();
     this.pulsePos = new THREE.BufferAttribute(new Float32Array(MAX_PULSES * 3), 3);
     this.pulsePos.setUsage(THREE.DynamicDrawUsage);
     pg.setAttribute('position', this.pulsePos);
-    pg.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_PULSES).fill(0.7), 1));
-    pg.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(MAX_PULSES * 3).fill(1), 3));
+    pg.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_PULSES).fill(0.28), 1));
+    const pc = new Float32Array(MAX_PULSES * 3);
+    for (let i = 0; i < MAX_PULSES; i++) pc.set([0.55, 0.9, 1.0], i * 3);
+    pg.setAttribute('aColor', new THREE.BufferAttribute(pc, 3));
     pg.setDrawRange(0, 0);
     this.pulses = new THREE.Points(pg, pointsMaterial());
     this.pulses.frustumCulled = false;
     this.scene.add(this.pulses);
 
+    // Faint glass shell showing the brain's outline. A static container, not neurons.
+    const glass = new THREE.ShaderMaterial({
+      vertexShader: /* glsl */ `
+        varying float vRim;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vec3 n = normalize(normalMatrix * normal);
+          vRim = pow(1.0 - abs(dot(n, normalize(-mv.xyz))), 3.0);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vRim;
+        void main() { gl_FragColor = vec4(vec3(0.35, 0.45, 0.75) * vRim * 0.22, 1.0); }`,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    for (const l of LOBES) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), glass);
+      m.scale.set(l.rx * 1.04, l.ry * 1.04, l.rz * 1.04);
+      m.position.set(l.cx, l.cy, 0);
+      this.scene.add(m);
+    }
+
     this.highlight = new THREE.Mesh(
-      new THREE.SphereGeometry(0.62, 20, 14),
-      new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.6 }),
+      new THREE.SphereGeometry(CLUSTER_R * 1.9, 20, 14),
+      new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.7 }),
     );
     this.highlight.visible = false;
     this.scene.add(this.highlight);
@@ -186,22 +241,19 @@ export class Brain3D {
 
   resize(w: number, h: number): void {
     if (w <= 0 || h <= 0) return;
+    this.height = h;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    // Distance that fits the whole brain (about 22 x 11 units) in the panel.
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    this.homeDist = Math.max(12 / (half * this.camera.aspect), 7 / half);
+    this.homeDist = Math.max(11.5 / (half * this.camera.aspect), 6.5 / half);
     if (!this.placed) {
-      this.camera.position.set(0, this.homeDist * 0.15, this.homeDist);
+      this.camera.position.set(0, this.homeDist * 0.12, this.homeDist);
       this.placed = true;
     }
-    for (const p of [this.points, this.pulses]) {
-      if (p) (p.material as THREE.ShaderMaterial).uniforms.uScale.value = h * 0.9;
-    }
+    for (const p of [this.points, this.pulses]) if (p) (p.material as THREE.ShaderMaterial).uniforms.uScale.value = h;
   }
 
-  /** Lay out one cluster per ant inside the brain shape (stable for a given ant count). */
   private build(count: number): void {
     if (this.points) {
       this.scene.remove(this.points);
@@ -210,56 +262,39 @@ export class Brain3D {
     }
     this.antCount = count;
     this.flashAt = new Float64Array(count);
+    this.node = new Float32Array(count * 3);
+    this.target = new Float32Array(count * 3);
+    this.snap = true;
+    // Exposure: more overlapping points need less light each.
+    this.gain = 0.95 * Math.min(1, Math.max(0.35, Math.sqrt(220 / Math.max(1, count))));
 
-    // Colony-neuron centres: a jittered lattice filling the brain shape evenly.
-    // Shrink the lattice until it has room for every ant, then take a spread-out subset.
-    let spacing = Math.cbrt(640 / Math.max(1, count));
-    let cells: THREE.Vector3[] = [];
-    for (let tries = 0; tries < 40; tries++) {
-      cells = [];
-      for (let x = -10; x <= 10; x += spacing)
-        for (let y = -5; y <= 5; y += spacing)
-          for (let z = -4.5; z <= 4.5; z += spacing)
-            if (inBrain(x, y, z)) cells.push(new THREE.Vector3(x, y, z));
-      if (cells.length >= count) break;
-      spacing *= 0.93;
-    }
-    const order = cells.map((_, i) => i).sort((i, j) => hash01(i, 5) - hash01(j, 5));
-    this.nodes = order.slice(0, count).map((i, k) => {
-      const j = spacing * 0.3;
-      return cells[i].clone().add(new THREE.Vector3((hash01(k, 1) - 0.5) * j, (hash01(k, 2) - 0.5) * j, (hash01(k, 3) - 0.5) * j));
-    });
-    while (this.nodes.length < count) this.nodes.push(new THREE.Vector3());
-
-    // Each cluster: inputs on an outer shell, hidden in the middle, outputs near the core.
-    const r = Math.min(0.55, spacing * 0.42);
+    // Cluster layout: inputs on an outer shell, hidden in the middle, outputs near the core.
     const local: THREE.Vector3[] = [];
-    shell(N_IN, r, local, 0.3);
-    shell(N_HID, r * 0.62, local, 1.1);
-    shell(N_OUT, r * 0.3, local, 2.0);
+    shell(N_IN, CLUSTER_R, local, 0.3);
+    shell(N_HID, CLUSTER_R * 0.62, local, 1.1);
+    shell(N_OUT, CLUSTER_R * 0.3, local, 2.0);
     local.push(new THREE.Vector3());
-
-    const n = count * PER_ANT;
-    const pos = new Float32Array(n * 3);
-    const size = new Float32Array(n);
+    this.offsets = new Float32Array(count * PER_ANT * 3);
+    const size = new Float32Array(count * PER_ANT);
     for (let a = 0; a < count; a++) {
-      const c = this.nodes[a];
       const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(hash01(a, 7) * 6, hash01(a, 8) * 6, 0));
       for (let j = 0; j < PER_ANT; j++) {
-        const v = local[j].clone().applyQuaternion(rot).add(c);
+        const v = local[j].clone().applyQuaternion(rot);
         const i = a * PER_ANT + j;
-        pos.set([v.x, v.y, v.z], i * 3);
-        size[i] = j === PER_ANT - 1 ? 0.55 : 0.22;
+        this.offsets.set([v.x, v.y, v.z], i * 3);
+        size[i] = j === PER_ANT - 1 ? 0.22 : 0.085;
       }
     }
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.posAttr = new THREE.BufferAttribute(new Float32Array(count * PER_ANT * 3), 3);
+    this.posAttr.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('position', this.posAttr);
     g.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
-    this.colorAttr = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
+    this.colorAttr = new THREE.BufferAttribute(new Float32Array(count * PER_ANT * 3), 3);
     this.colorAttr.setUsage(THREE.DynamicDrawUsage);
     g.setAttribute('aColor', this.colorAttr);
     const mat = pointsMaterial();
-    mat.uniforms.uScale.value = this.canvas.clientHeight * 0.9 || 300;
+    mat.uniforms.uScale.value = this.height;
     this.points = new THREE.Points(g, mat);
     this.points.frustumCulled = false;
     this.scene.add(this.points);
@@ -271,45 +306,51 @@ export class Brain3D {
     this.frame = f;
     const now = performance.now();
 
-    // Links + pulses from real spikes this tick.
+    // Topographic targets: colony map -> brain silhouette.
+    for (let a = 0; a < count; a++) {
+      const x = ((f.antX[a] / f.width) * 2 - 1) * HALF_W;
+      const p = profile(x);
+      const v = f.antY[a] / f.height; // 0 = top of the map
+      const y = p.hi - v * (p.hi - p.lo);
+      const z = (hash01(a, 9) * 2 - 1) * p.depth * 0.85;
+      this.target.set([x, y, z], a * 3);
+    }
+    if (this.snap) {
+      this.node.set(this.target);
+      this.snap = false;
+    }
+
+    // Links and pulses from real spikes this tick.
     const nl = Math.min(MAX_LINKS, f.linkPairs.length / 2);
-    const t = this.tmp, c = new THREE.Color();
-    let shown = 0;
+    if (this.linkA.length < nl) {
+      this.linkA = new Uint32Array(MAX_LINKS);
+      this.linkB = new Uint32Array(MAX_LINKS);
+      this.linkThick = new Float32Array(MAX_LINKS);
+    }
+    const c = new THREE.Color();
     for (let l = 0; l < nl; l++) {
       const a = f.linkPairs[l * 2], b = f.linkPairs[l * 2 + 1];
       const strength = f.linkData[l * 4], uses = f.linkData[l * 4 + 1];
       const sab = f.linkData[l * 4 + 2], sba = f.linkData[l * 4 + 3];
-      const pa = this.nodes[a], pb = this.nodes[b];
-      if (!pa || !pb) continue;
-      const dir = new THREE.Vector3().subVectors(pb, pa);
-      const len = dir.length();
-      if (len < 1e-4) continue;
-      const thick = 0.006 + 0.035 * Math.min(1, Math.log1p(uses) / 5);
-      t.position.copy(pa);
-      t.quaternion.setFromUnitVectors(this.up, dir.divideScalar(len));
-      t.scale.set(thick, len, thick);
-      t.updateMatrix();
-      this.links.setMatrixAt(shown, t.matrix);
+      this.linkA[l] = a;
+      this.linkB[l] = b;
+      this.linkThick[l] = 0.006 + 0.03 * Math.min(1, Math.log1p(uses) / 5);
       const sig = Math.min(1, sab + sba);
       // Idle connections are faint; a connection carrying a spike right now lights up.
-      const base = 0.035 * strength;
-      c.setRGB(base + sig * 0.45, base + sig * 0.7, base * 1.5 + sig);
-      this.links.setColorAt(shown, c);
-      shown++;
+      const base = 0.04 * strength;
+      c.setRGB(base + sig * 0.25, base * 1.2 + sig * 0.6, base * 1.8 + sig * 0.85);
+      this.links.setColorAt(l, c);
       if (sab > 0) this.spawn(a, b, now);
       if (sba > 0) this.spawn(b, a, now);
     }
-    this.links.count = shown;
-    this.links.instanceMatrix.needsUpdate = true;
+    this.linkCount = nl;
     if (this.links.instanceColor) this.links.instanceColor.needsUpdate = true;
 
     for (let a = 0; a < count; a++) if (f.fired[a]) this.flashAt[a] = now;
-    this.paintNeurons(now);
   }
 
   private spawn(a: number, b: number, now: number): void {
-    if (this.pulseList.length >= MAX_PULSES) return;
-    this.pulseList.push({ a, b, t0: now });
+    if (this.pulseList.length < MAX_PULSES) this.pulseList.push({ a, b, t0: now });
   }
 
   /** Colour every neuron from its real value. */
@@ -317,8 +358,9 @@ export class Brain3D {
     const f = this.frame, col = this.colorAttr;
     if (!f || !col) return;
     const ca = col.array as Float32Array;
+    const g = this.gain;
     const set = (i: number, base: THREE.Color, v: number) => {
-      const b = (DIM + (1 - DIM) * Math.min(1, v)) * GAIN;
+      const b = (DIM + (1 - DIM) * Math.min(1, v)) * g;
       ca[i * 3] = base.r * b;
       ca[i * 3 + 1] = base.g * b;
       ca[i * 3 + 2] = base.b * b;
@@ -333,72 +375,111 @@ export class Brain3D {
       for (let k = 0; k < N_HID; k++) set(o + N_IN + k, COL_HID, Math.abs(f.antHidden[a * N_HID + k]));
       for (let k = 0; k < N_OUT; k++) {
         const v = f.antOutputs[a * N_OUT + k];
-        // turn is -1..1; actions only "act" above 0.5, so show how far past neutral they are.
+        // turn is -1..1; other actions only act above 0.5, so show how far past neutral they are.
         set(o + N_IN + N_HID + k, COL_OUT, k === 0 ? Math.abs(v) : Math.max(0, (v - 0.5) * 2));
       }
-      // Colony neuron: charge, plus a short glow after a real spike. Job colour.
       const flash = Math.max(0, 1 - (now - this.flashAt[a]) / FLASH_MS);
-      const charge = Math.min(1, f.potential[a] / 0.5) * 0.6;
-      const jc = JOB[f.antJob[a]] ?? JOB[0];
-      set(o + PER_ANT - 1, jc, Math.max(charge, flash * 1.6));
+      const charge = Math.min(1, f.potential[a] / 0.5) * 0.5;
+      set(o + PER_ANT - 1, JOB[f.antJob[a]] ?? JOB[0], Math.max(charge, flash * 1.8));
     }
     col.needsUpdate = true;
+  }
+
+  private nodeVec(a: number, out: THREE.Vector3): THREE.Vector3 {
+    return out.set(this.node[a * 3], this.node[a * 3 + 1], this.node[a * 3 + 2]);
   }
 
   private loop(): void {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
     const now = performance.now();
-    if (this.frame) this.paintNeurons(now);
+    const f = this.frame;
 
-    // Move pulses; drop finished ones.
-    const pa = this.pulsePos.array as Float32Array;
+    if (f && this.posAttr) {
+      // Clusters glide toward where their ants are.
+      for (let i = 0; i < this.node.length; i++) this.node[i] += (this.target[i] - this.node[i]) * 0.2;
+      const pa = this.posAttr.array as Float32Array;
+      for (let a = 0; a < this.antCount; a++) {
+        const nx = this.node[a * 3], ny = this.node[a * 3 + 1], nz = this.node[a * 3 + 2];
+        for (let j = 0; j < PER_ANT; j++) {
+          const i = (a * PER_ANT + j) * 3;
+          pa[i] = nx + this.offsets[i];
+          pa[i + 1] = ny + this.offsets[i + 1];
+          pa[i + 2] = nz + this.offsets[i + 2];
+        }
+      }
+      this.posAttr.needsUpdate = true;
+      this.paintNeurons(now);
+
+      // Link geometry follows the clusters.
+      const A = new THREE.Vector3(), B = new THREE.Vector3(), d = new THREE.Vector3(), t = this.tmp;
+      let shown = 0;
+      for (let l = 0; l < this.linkCount; l++) {
+        this.nodeVec(this.linkA[l], A);
+        this.nodeVec(this.linkB[l], B);
+        d.subVectors(B, A);
+        const len = d.length();
+        t.position.copy(A);
+        if (len > 1e-5) t.quaternion.setFromUnitVectors(this.up, d.divideScalar(len));
+        const th = this.linkThick[l];
+        t.scale.set(th, Math.max(len, 1e-4), th);
+        t.updateMatrix();
+        this.links.setMatrixAt(shown++, t.matrix);
+      }
+      this.links.count = shown;
+      this.links.instanceMatrix.needsUpdate = true;
+    }
+
+    // Pulses travel along links.
+    const pp = this.pulsePos.array as Float32Array;
     let n = 0;
     const keep: typeof this.pulseList = [];
+    const A = new THREE.Vector3(), B = new THREE.Vector3();
     for (const p of this.pulseList) {
       const u = (now - p.t0) / PULSE_MS;
-      if (u >= 1) continue;
+      if (u >= 1 || p.a >= this.antCount || p.b >= this.antCount) continue;
       keep.push(p);
-      const A = this.nodes[p.a], B = this.nodes[p.b];
-      if (!A || !B) continue;
-      pa[n * 3] = A.x + (B.x - A.x) * u;
-      pa[n * 3 + 1] = A.y + (B.y - A.y) * u;
-      pa[n * 3 + 2] = A.z + (B.z - A.z) * u;
+      this.nodeVec(p.a, A);
+      this.nodeVec(p.b, B);
+      pp[n * 3] = A.x + (B.x - A.x) * u;
+      pp[n * 3 + 1] = A.y + (B.y - A.y) * u;
+      pp[n * 3 + 2] = A.z + (B.z - A.z) * u;
       n++;
     }
     this.pulseList = keep;
     this.pulses.geometry.setDrawRange(0, n);
     this.pulsePos.needsUpdate = true;
 
-    // Selected ant: highlight and glide the camera to it.
+    // Selected ant: highlight, and keep the camera on it once zoomed.
     const s = this.selected;
-    if (s !== null && this.nodes[s]) {
+    if (s !== null && s < this.antCount && (!f || f.antAlive[s])) {
       this.highlight.visible = true;
-      this.highlight.position.copy(this.nodes[s]);
+      this.nodeVec(s, this.highlight.position);
+      if (this.camGoal) this.camGoal.target.copy(this.highlight.position);
     } else this.highlight.visible = false;
     if (this.camGoal) {
       this.camera.position.lerp(this.camGoal.pos, 0.08);
       this.controls.target.lerp(this.camGoal.target, 0.12);
-      if (this.camera.position.distanceTo(this.camGoal.pos) < 0.05) this.camGoal = null;
+      if (this.camera.position.distanceTo(this.camGoal.pos) < 0.05 && s === null) this.camGoal = null;
     }
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Select an ant: highlight its cluster and zoom in (null zooms back out). */
+  /** Select an ant: highlight its cluster and zoom in. */
   setSelected(ant: number | null): void {
     this.selected = ant;
-    if (ant !== null && this.nodes[ant]) {
-      const c = this.nodes[ant];
+    if (ant !== null && ant < this.antCount) {
+      const c = this.nodeVec(ant, new THREE.Vector3());
       const dir = this.camera.position.clone().sub(this.controls.target).normalize();
-      this.camGoal = { pos: c.clone().add(dir.multiplyScalar(3.2)), target: c.clone() };
+      this.camGoal = { pos: c.clone().add(dir.multiplyScalar(2.4)), target: c };
       this.controls.autoRotate = false;
     }
   }
 
   /** Back to the whole brain. */
   resetView(): void {
-    this.camGoal = { pos: new THREE.Vector3(0, this.homeDist * 0.15, this.homeDist), target: new THREE.Vector3() };
+    this.camGoal = { pos: new THREE.Vector3(0, this.homeDist * 0.12, this.homeDist), target: new THREE.Vector3() };
   }
 
   private onDown = (e: PointerEvent): void => {
@@ -409,16 +490,15 @@ export class Brain3D {
     if (!this.downAt || e.button !== 0) return;
     const moved = Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y);
     this.downAt = null;
-    if (moved > 5 || !this.nodes.length) return;
+    if (moved > 5 || !this.antCount) return;
     const r = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
-    // Nearest colony neuron to the click ray.
-    const ray = this.raycaster.ray;
-    let best: number | null = null, bd = 0.5 * 0.5;
+    const ray = this.raycaster.ray, v = new THREE.Vector3();
+    let best: number | null = null, bd = 0.35 * 0.35;
     for (let a = 0; a < this.antCount; a++) {
       if (this.frame && !this.frame.antAlive[a]) continue;
-      const d = ray.distanceSqToPoint(this.nodes[a]);
+      const d = ray.distanceSqToPoint(this.nodeVec(a, v));
       if (d < bd) { bd = d; best = a; }
     }
     this.events.onSelectAnt?.(best);
