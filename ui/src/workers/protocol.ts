@@ -1,4 +1,4 @@
-import type { ControllerKind, EngineInfo, LearningStats, WorldConfig } from '../engine/engine';
+import type { ControllerKind, EngineInfo, LearningStats, UndergroundFrame, WorldConfig } from '../engine/engine';
 
 /** Speed in simulated ticks per real second; 'max' runs as fast as the CPU allows. */
 export type SimSpeed = number | 'max';
@@ -27,7 +27,9 @@ export type ToSimWorker =
   | { type: 'removeFraction'; fraction: number }
   /** Learning during life (reinforcement learning). Stays set across new worlds. */
   | { type: 'learning'; on: boolean; rate: number }
-  | { type: 'getGenome'; requestId: number };
+  | { type: 'getGenome'; requestId: number }
+  /** Underground nest workers (0 = off). Stays set across new worlds; a new world digs a new nest. */
+  | { type: 'underground'; workers: number };
 
 /** Parts of the world that never change during a run; sent once. */
 export interface StaticFrame {
@@ -41,6 +43,8 @@ export interface StaticFrame {
 
 export interface LiveFrame {
   type: 'frame';
+  /** The nest underground (null when switched off). */
+  underground: UndergroundFrame | null;
   running: boolean;
   /** World size in cells. */
   width: number;

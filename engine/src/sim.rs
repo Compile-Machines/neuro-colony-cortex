@@ -172,6 +172,9 @@ impl Simulation {
     /// Switch the underground nest on (fresh, with `workers` nest workers) or off (0).
     pub fn set_underground(&mut self, seed: u32, workers: usize) {
         self.underground = (workers > 0).then(|| crate::underground::Underground::new(crate::rng::derive_seed(seed, &[40]), workers));
+        if let Some(u) = &mut self.underground {
+            u.tick = self.tick;
+        }
     }
 
     /// Food grows back around its patches, never past a patch's starting amount.

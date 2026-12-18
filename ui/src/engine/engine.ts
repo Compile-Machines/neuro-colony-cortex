@@ -167,6 +167,41 @@ const PER_ANT: Record<number, number> = {
   [Field.ColonyPotential]: 1, [Field.ColonyFired]: 1, [Field.AntEvents]: 1,
 };
 
+/** Underground nest arrays (engine/src/ffi_learn.rs ug_field). */
+export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntX: 4, AntY: 5, AntHeading: 6, AntCarrying: 7, AntActivity: 8, AntOutputs: 9 } as const;
+/** Soil value of rock (cannot be dug). */
+export const UG_ROCK = 255;
+/** Underground log event kinds (engine/src/underground.rs log). */
+export const UgEvent = { Dug: 0, Dumped: 1, LeftLoose: 2, TookLoose: 3 } as const;
+
+export interface UndergroundReport {
+  width: number;
+  height: number;
+  /** Rows above this are open air outside (where the spoil mound sits). */
+  ground: number;
+  entranceX: number;
+  workers: number;
+  stats: { pelletsDug: number; pelletsDumped: number; pelletsLeftLoose: number; openCells: number; maxDepth: number };
+  /** Workers per activity, indexed like activityNames. */
+  activity: number[];
+  activityNames: string[];
+  /** Events since the previous report: tick, worker, kind (UgEvent), cell x/y. */
+  events: { tick: number; ant: number; kind: number; x: number; y: number }[];
+  hash: number;
+}
+
+export interface UndergroundFrame extends UndergroundReport {
+  soil: Uint8Array;
+  loose: Uint8Array;
+  pheromone: Float32Array;
+  mound: Float32Array;
+  antX: Float32Array;
+  antY: Float32Array;
+  antHeading: Float32Array;
+  antCarry: Uint8Array;
+  antActivity: Uint8Array;
+}
+
 interface Exports {
   memory: WebAssembly.Memory;
   alloc(len: number): number;
@@ -211,6 +246,9 @@ interface Exports {
   evo_best(h: number): number;
   evo_snapshot(h: number): void;
   evo_free(h: number): void;
+  sim_underground(h: number, seed: number, workers: number): void;
+  sim_ug_ptr(h: number, id: number): number;
+  sim_ug_report(h: number): number;
 }
 
 /** Bytes placed in engine memory for one call, then freed. */
@@ -423,6 +461,33 @@ export class Sim {
   /** Learning during life on/off. Returns false if the ants have no neural brain to learn with. */
   setLearning(on: boolean, rate: number, rewards?: Rewards): boolean {
     return withJson(this.x, rewards ?? {}, (p, l) => this.x.sim_set_learning(this.h, on ? 1 : 0, rate, p, l)) === 1;
+  }
+
+  /** Switch the underground nest on with this many workers (a fresh nest), or off with 0. */
+  setUnderground(seed: number, workers: number): void {
+    this.x.sim_underground(this.h, seed, workers);
+  }
+
+  /** Copy of the underground state, with the events since the last call; null when off. */
+  underground(): UndergroundFrame | null {
+    if (!this.x.sim_ug_report(this.h)) return null;
+    const r = JSON.parse(this.readOut()) as UndergroundReport;
+    const buf = this.x.memory.buffer;
+    const cells = r.width * r.height;
+    const f32 = (id: number, n: number) => new Float32Array(buf, this.x.sim_ug_ptr(this.h, id), n).slice();
+    const u8 = (id: number, n: number) => new Uint8Array(buf, this.x.sim_ug_ptr(this.h, id), n).slice();
+    return {
+      ...r,
+      soil: u8(UgField.Soil, cells),
+      loose: u8(UgField.Loose, cells),
+      pheromone: f32(UgField.Pheromone, cells),
+      mound: f32(UgField.Mound, r.width),
+      antX: f32(UgField.AntX, r.workers),
+      antY: f32(UgField.AntY, r.workers),
+      antHeading: f32(UgField.AntHeading, r.workers),
+      antCarry: u8(UgField.AntCarrying, r.workers),
+      antActivity: u8(UgField.AntActivity, r.workers),
+    };
   }
 
   learningStats(): LearningStats {

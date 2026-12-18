@@ -8,12 +8,38 @@ import { BrainView } from './BrainView';
 import { btn, btnLink, btnPrimary, FieldLabel, Listbox, Panel, Row, Segmented, Toggle } from './controls';
 import { Inspector } from './Inspector';
 import { LearningPanel } from './LearningPanel';
+import { ReportPanel } from './ReportPanel';
+import { useReporter } from '../report/useReporter';
+import { NestPanel } from './NestPanel';
+import { NestView } from './NestView';
 import { Splitter } from './Splitter';
 import { type BrainRecord, useTraining } from './useTraining';
 import { useSimulation } from './useSimulation';
 import { World3DView, WorldMapView } from './WorldView';
 
 const JOB_KEYS = ['jobSearching', 'jobCarrying', 'jobBuilding', 'jobResting'];
+
+/** Background training, worded for the colony reports (only real numbers from the training state). */
+function trainingLines(t: ReturnType<typeof useTraining>): string[] {
+  const lines: string[] = [];
+  const pre = t.pretrain;
+  const ep = pre.report?.history[pre.report.history.length - 1];
+  if (pre.status === 'running' && pre.report)
+    lines.push(`Supervised pretraining running: ${pre.report.done} of ${pre.report.total} steps${ep ? `, held-out action agreement with the demonstrator ${(ep.heldOut.actionAgreement * 100).toFixed(1)}%` : ''}.`);
+  else if (pre.status === 'done' && ep)
+    lines.push(`Supervised pretraining finished: held-out action agreement with the demonstrator ${(ep.heldOut.actionAgreement * 100).toFixed(1)}%.`);
+  const evo = t.evolution;
+  const h = evo.history;
+  if (h.length && evo.status !== 'idle') {
+    const last = h[h.length - 1];
+    const old = h[Math.max(0, h.length - 11)];
+    lines.push(
+      `Evolution ${evo.status === 'running' ? 'running' : evo.status}: generation ${last.generation} of ${evo.maxGenerations}, best score ${last.best.toFixed(1)}, mean ${last.mean.toFixed(1)}` +
+        (h.length > 1 ? `, best was ${old.best.toFixed(1)} at generation ${old.generation}` : '') + '.',
+    );
+  }
+  return lines;
+}
 
 const SPEEDS: { label: string; value: SimSpeed }[] = [
   { label: '1x', value: TICKS_PER_SECOND },
@@ -57,7 +83,8 @@ export function App() {
   const [learnRate, setLearnRate] = useState(0.002);
   const [signals, setSignalsState] = useState({ pheromones: true, antSignals: true, colonySignal: true });
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
-  const [view, setView] = useState<'3d' | 'map'>(params.get('view') === 'map' ? 'map' : '3d');
+  const [view, setView] = useState<'3d' | 'map' | 'nest'>(params.get('view') === 'map' ? 'map' : params.get('view') === 'nest' ? 'nest' : '3d');
+  const [nestWorkers, setNestWorkersState] = useState(40);
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
   const [tool, setTool] = useState<ToolId>('inspect');
   const [brush, setBrush] = useState(2);
@@ -98,6 +125,19 @@ export function App() {
   const training = useTraining();
   const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
+  const reporter = useReporter({
+    frame: s,
+    info: sim.info,
+    getGenome: sim.getGenome,
+    context: {
+      worldLabel: sim.info?.presets.find((p) => p.id === preset)?.label ?? preset,
+      brainKind: brain,
+      brainLabel: s?.controller ?? '',
+      signals,
+      learnRate,
+    },
+    training: trainingLines(training),
+  });
   const running = s?.running ?? false;
 
   // Event handlers read the latest tool/brush through refs, so views never need re-binding.
@@ -281,14 +321,16 @@ export function App() {
       {/* Center: colony world and brain side by side */}
       <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${layout.split}fr) ${DIVIDER}px minmax(0, ${1 - layout.split}fr)` }}>
         <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
-          {view === '3d' ? (
+          {view === 'nest' ? (
+            <NestView attach={sim.attachNest} />
+          ) : view === '3d' ? (
             <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
           ) : (
             <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={false} />
           )}
           <div className="absolute top-2.5 left-2.5 flex gap-1.5">
             <div className="rounded-md bg-canvas/85 backdrop-blur-sm">
-              <Segmented label="World view" value={view} onChange={setView} options={[{ value: '3d', label: '3D' }, { value: 'map', label: 'Map' }]} />
+              <Segmented label="World view" value={view} onChange={setView} options={[{ value: '3d', label: '3D' }, { value: 'map', label: 'Map' }, { value: 'nest', label: 'Nest underground' }]} />
             </div>
             {view === '3d' && selected !== null && (
               <button aria-pressed={follow} onClick={() => setFollow(!follow)} className={`${btn} ${follow ? 'border-accent text-accent' : ''}`}>
@@ -296,9 +338,9 @@ export function App() {
               </button>
             )}
           </div>
-          {view === '3d' && (
+          {view !== 'map' && (
             <p className="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md bg-canvas/80 px-2 py-1 text-xs text-muted">
-              Drag to orbit, scroll to zoom, right-drag to pan
+              {view === '3d' ? 'Drag to orbit, scroll to zoom, right-drag to pan' : 'Scroll to zoom, drag to pan, double-click to reset. Hover a worker to see what it is doing'}
             </p>
           )}
         </div>
@@ -366,6 +408,17 @@ export function App() {
             {s?.learning.on && ' Learning while living is on, so the weights are changing now.'}
           </p>
         </Panel>
+        <ReportPanel r={reporter} />
+        <NestPanel
+          nest={s?.underground ?? null}
+          log={sim.nestLog}
+          workers={nestWorkers}
+          setWorkers={(n) => {
+            setNestWorkersState(n);
+            sim.setUnderground(n);
+          }}
+          showNest={() => setView('nest')}
+        />
         <LearningPanel
           t={training}
           frame={s}

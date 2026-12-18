@@ -363,15 +363,19 @@ impl Underground {
                     }
                 }
             } else if self.ants.carrying[a] != 0 && o[out::DROP] > 0.5 {
-                self.ants.carrying[a] = 0;
                 let (dx, dy) = (exx - x, exy - y);
-                if (dx * dx + dy * dy).sqrt() < EXIT_RADIUS {
+                let at_exit = (dx * dx + dy * dy).sqrt() < EXIT_RADIUS;
+                // A full spot keeps the pellet in the ant's jaws (soil is never lost).
+                if at_exit || self.loose[here] < MAX_LOOSE {
+                    self.ants.carrying[a] = 0;
+                }
+                if at_exit {
                     self.dump();
                     self.stats.pellets_dumped += 1;
                     self.log(a, log::DUMPED, here);
                     did = Some(activity::DUMPING);
-                } else {
-                    self.loose[here] = (self.loose[here] + 1).min(MAX_LOOSE);
+                } else if self.ants.carrying[a] == 0 {
+                    self.loose[here] += 1;
                     self.stats.pellets_left_loose += 1;
                     self.log(a, log::LEFT_LOOSE, here);
                 }
