@@ -78,11 +78,39 @@ fn walls_and_deep_water_block_movement() {
     let mut m = Metrics::default();
     w.wall[14] = 1;
     set(&mut ants, &[(out::SPEED, 1.0)]);
-    for _ in 0..5 { act_all(&mut w, &mut ants, &mut m); }
-    assert_eq!(ants.x[0] as usize, 3);
-    w.wall[14] = 0;
-    w.water[14] = 1.0;
-    for _ in 0..5 { act_all(&mut w, &mut ants, &mut m); }
-    assert_eq!(ants.x[0] as usize, 3);
+    let start = ants.heading[0];
+    for _ in 0..5 {
+        act_all(&mut w, &mut ants, &mut m);
+        assert!(ants.x[0] < 4.0, "never enters the wall");
+    }
     assert!(m.blocked_moves > 0);
+    // Walking straight into a wall: nothing to slide along, so the body turns aside to open ground.
+    assert!((ants.heading[0] - start).abs() > 1.0, "turned away instead of pushing in place");
+
+    let (mut w, mut ants) = strip();
+    let mut m = Metrics::default();
+    w.water[14] = 1.0;
+    set(&mut ants, &[(out::SPEED, 1.0)]);
+    for _ in 0..5 {
+        act_all(&mut w, &mut ants, &mut m);
+        assert!(ants.x[0] < 4.0, "never wades into deep water");
+    }
+    assert!(m.blocked_moves > 0);
+}
+
+#[test]
+fn blocked_ant_slides_along_a_wall() {
+    // Open 10x10 world, a wall column at x = 5, ant heading diagonally into it.
+    let mut w = World::new(10, 10);
+    for y in 0..10 { w.wall[y * 10 + 5] = 1; }
+    let mut ants = Ants::new(1);
+    ants.alive[0] = 1;
+    ants.x[0] = 4.5;
+    ants.y[0] = 3.5;
+    ants.heading[0] = 0.6; // mostly +x (into the wall), partly +y
+    set(&mut ants, &[(out::SPEED, 1.0)]);
+    let mut m = Metrics::default();
+    for _ in 0..4 { act_all(&mut w, &mut ants, &mut m); }
+    assert!(ants.x[0] < 5.0, "stays out of the wall");
+    assert!(ants.y[0] > 4.5, "slid along it instead of freezing");
 }

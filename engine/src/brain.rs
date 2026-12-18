@@ -9,21 +9,88 @@
 //!
 //! The genome also holds four colony-neuron parameters (see colony.rs), so
 //! evolution can tune how ants signal each other.
+//!
+//! Bilateral, like an insect brain: hidden neurons 0..6 are the left half and
+//! 6..12 the right half, wired as mirror images. The genome stores only the
+//! left half; the right half is its reflection (left senses <-> right senses).
+//! Turning is driven by left minus right, so a brain that senses the same on
+//! both sides walks straight on average: there is no built-in turn bias, and
+//! steering has to come from what the ant senses (or from neural noise).
 
 use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS};
 use crate::constants::NEURAL_NOISE;
 use crate::controller::Controller;
 use crate::rng::Rng;
 
+/// Hidden neurons per side.
+pub const HALF: usize = N_HIDDEN / 2;
+const TURN: usize = 0;
+
+// Genome layout (left half only).
+const G_W_IN: usize = 0;
+const G_W_REC: usize = G_W_IN + HALF * N_INPUTS;
+const G_B_H: usize = G_W_REC + HALF * N_HIDDEN;
+const G_TAU: usize = G_B_H + HALF;
+const G_W_OUT: usize = G_TAU + HALF;
+/// Output biases for every output except turn (a turn bias would break the symmetry).
+const G_B_OUT: usize = G_W_OUT + N_OUTPUTS * HALF;
+/// Offset of the 4 colony-neuron parameters.
+pub const COLONY: usize = G_B_OUT + N_OUTPUTS - 1;
+pub const GENOME_LEN: usize = COLONY + 4;
+
+// Expanded (full, both halves) weight layout used by the forward pass.
 const W_IN: usize = 0;
 const W_REC: usize = W_IN + N_HIDDEN * N_INPUTS;
 const B_H: usize = W_REC + N_HIDDEN * N_HIDDEN;
 const TAU: usize = B_H + N_HIDDEN;
 const W_OUT: usize = TAU + N_HIDDEN;
 const B_OUT: usize = W_OUT + N_OUTPUTS * N_HIDDEN;
-/// Offset of the 4 colony-neuron parameters.
-pub const COLONY: usize = B_OUT + N_OUTPUTS;
-pub const GENOME_LEN: usize = COLONY + 4;
+const EXPANDED_LEN: usize = B_OUT + N_OUTPUTS;
+
+/// Mirror image of each input: (index it swaps with, sign). Pheromone left <-> right,
+/// and the nest's side direction changes sign; everything else is the same on both sides.
+const MIRROR_IN: [(usize, f32); N_INPUTS] = [
+    (2, 1.0), (1, 1.0), (0, 1.0), (3, 1.0), (4, -1.0), (5, 1.0), (6, 1.0),
+    (7, 1.0), (8, 1.0), (9, 1.0), (10, 1.0), (11, 1.0), (12, 1.0),
+];
+
+#[inline]
+fn mirror_hidden(k: usize) -> usize {
+    if k < HALF { k + HALF } else { k - HALF }
+}
+
+/// Builds the full two-sided network from a left-half genome.
+fn expand(g: &[f32]) -> Vec<f32> {
+    let mut e = vec![0.0f32; EXPANDED_LEN];
+    for j in 0..HALF {
+        let r = j + HALF;
+        for k in 0..N_INPUTS {
+            let w = g[G_W_IN + j * N_INPUTS + k];
+            e[W_IN + j * N_INPUTS + k] = w;
+            let (mk, sign) = MIRROR_IN[k];
+            e[W_IN + r * N_INPUTS + mk] = w * sign;
+        }
+        for k in 0..N_HIDDEN {
+            let w = g[G_W_REC + j * N_HIDDEN + k];
+            e[W_REC + j * N_HIDDEN + k] = w;
+            e[W_REC + r * N_HIDDEN + mirror_hidden(k)] = w;
+        }
+        e[B_H + j] = g[G_B_H + j];
+        e[B_H + r] = g[G_B_H + j];
+        e[TAU + j] = g[G_TAU + j];
+        e[TAU + r] = g[G_TAU + j];
+        for o in 0..N_OUTPUTS {
+            let w = g[G_W_OUT + o * HALF + j];
+            e[W_OUT + o * N_HIDDEN + j] = w;
+            // Turn reads left minus right; every other action reads both sides alike.
+            e[W_OUT + o * N_HIDDEN + r] = if o == TURN { -w } else { w };
+        }
+    }
+    for o in 1..N_OUTPUTS {
+        e[B_OUT + o] = g[G_B_OUT + o - 1];
+    }
+    e
+}
 
 #[inline]
 fn sigmoid(x: f32) -> f32 {
@@ -33,6 +100,8 @@ fn sigmoid(x: f32) -> f32 {
 #[derive(Clone, Debug)]
 pub struct Brain {
     pub genome: Vec<f32>,
+    /// Both halves, built from the genome.
+    weights: Vec<f32>,
 }
 
 impl Brain {
@@ -46,18 +115,20 @@ impl Brain {
         };
         // Small random start: neurons sit in their responsive range instead of saturating, so
         // senses and spontaneous activity both move behaviour. Evolution can grow any weight.
-        fill(W_IN, W_REC, 1.0 / (N_INPUTS as f32).sqrt(), rng);
-        fill(W_REC, B_H, 0.8 / (N_HIDDEN as f32).sqrt(), rng);
-        fill(B_H, TAU, 0.1, rng);
-        fill(TAU, W_OUT, 1.0, rng);
-        fill(W_OUT, B_OUT, 1.0 / (N_HIDDEN as f32).sqrt(), rng);
-        fill(B_OUT, COLONY, 0.3, rng);
+        fill(G_W_IN, G_W_REC, 1.0 / (N_INPUTS as f32).sqrt(), rng);
+        fill(G_W_REC, G_B_H, 0.8 / (N_HIDDEN as f32).sqrt(), rng);
+        fill(G_B_H, G_TAU, 0.1, rng);
+        fill(G_TAU, G_W_OUT, 1.0, rng);
+        fill(G_W_OUT, G_B_OUT, 1.0 / (N_HIDDEN as f32).sqrt(), rng);
+        fill(G_B_OUT, COLONY, 0.3, rng);
         // Colony-neuron genes start neutral (mid-range); evolution moves them.
-        Self { genome: g }
+        let weights = expand(&g);
+        Self { genome: g, weights }
     }
 
     pub fn from_genome(genome: Vec<f32>) -> Option<Self> {
-        (genome.len() == GENOME_LEN && genome.iter().all(|v| v.is_finite())).then_some(Self { genome })
+        (genome.len() == GENOME_LEN && genome.iter().all(|v| v.is_finite()))
+            .then(|| Self { weights: expand(&genome), genome })
     }
 
     /// One noise-free step for one ant. Updates `hidden` in place and writes `out`.
@@ -67,7 +138,7 @@ impl Brain {
 
     /// One step with `noise[j]` added to memory neuron j's input (spontaneous activity).
     pub fn forward_noisy(&self, x: &[f32], hidden: &mut [f32], out: &mut [f32], noise: &[f32]) {
-        let g = &self.genome;
+        let g = &self.weights;
         let mut next = [0.0f32; N_HIDDEN];
         for (j, n) in next.iter_mut().enumerate() {
             let mut z = g[B_H + j] + noise[j];
