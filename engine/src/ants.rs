@@ -67,9 +67,12 @@ pub mod event {
     pub const MATERIAL_PUSHED: u8 = 16;
     pub const BLOCKED: u8 = 32;
     pub const IN_WATER: u8 = 64;
-    pub const COUNT: usize = 7;
-    pub const NAMES: [&str; COUNT] =
-        ["foodPicked", "foodDelivered", "materialPicked", "materialDropped", "materialPushed", "blocked", "inWater"];
+    /// Food put down anywhere except the nest.
+    pub const FOOD_DROPPED: u8 = 128;
+    pub const COUNT: usize = 8;
+    pub const NAMES: [&str; COUNT] = [
+        "foodPicked", "foodDelivered", "materialPicked", "materialDropped", "materialPushed", "blocked", "inWater", "foodDropped",
+    ];
 }
 
 /// Hidden neurons per ant brain.
@@ -79,6 +82,8 @@ pub const N_HIDDEN: usize = 12;
 pub struct Metrics {
     pub food_delivered: u32,
     pub food_picked_up: u32,
+    /// Food put down outside the nest.
+    pub food_dropped: u32,
     pub material_picked_up: u32,
     pub material_dropped: u32,
     pub material_pushed: u32,
@@ -249,6 +254,8 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                     } else if w.food[here] < MAX_FOOD_PER_CELL {
                         w.food[here] += 1;
                         ants.carrying[a] = carry::NONE;
+                        m.food_dropped += 1;
+                        ev |= event::FOOD_DROPPED;
                     }
                 } else {
                     let kind = if holding == carry::TWIG { material::TWIG } else { material::PEBBLE };

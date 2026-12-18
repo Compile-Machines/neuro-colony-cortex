@@ -80,7 +80,7 @@ impl WorldConfig {
             height: 96,
             terrain: Terrain { roughness: 0.25, slope: 0.0 },
             nest: NestConfig { x: 0.3, y: 0.5, radius: 3 },
-            food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0, regrow_per_minute: 60.0 },
+            food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0, regrow_per_minute: 90.0 },
             twigs: 60,
             pebbles: 60,
             walls: 6,

@@ -31,6 +31,7 @@ pub struct Rewards {
     pub material_pushed: f32,
     pub blocked: f32,
     pub in_water: f32,
+    pub food_dropped: f32,
 }
 
 impl Default for Rewards {
@@ -50,6 +51,9 @@ impl Rewards {
             material_pushed: 0.0,
             blocked: -0.005,
             in_water: -0.01,
+            // Cancels the pick-up reward, so dropping food and picking it up again earns nothing
+            // (without this, learning finds that loophole and farms it).
+            food_dropped: -1.0,
         }
     }
 
@@ -63,6 +67,7 @@ impl Rewards {
             self.material_pushed,
             self.blocked,
             self.in_water,
+            self.food_dropped,
         ]
     }
 
@@ -90,11 +95,14 @@ pub struct RlParams {
     pub baseline_rate: f32,
     /// Largest weight change in one tick (keeps learning stable).
     pub max_step: f32,
+    /// Pull back toward the weights learning started from, per tick (L2-SP). Stops random
+    /// drift from wearing away what the ants already know (catastrophic forgetting).
+    pub anchor: f32,
 }
 
 impl Default for RlParams {
     fn default() -> Self {
-        Self { rate: 0.0005, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01 }
+        Self { rate: 0.002, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01, anchor: 0.0005 }
     }
 }
 
@@ -121,6 +129,8 @@ pub struct OnlineLearner {
     pub ant_reward: Vec<f32>,
     scratch: Vec<f32>,
     grad: Vec<f32>,
+    /// Genes when learning started (what `anchor` pulls toward); set on the first update.
+    start: Vec<f32>,
     pub stats: RlStats,
 }
 
@@ -135,6 +145,7 @@ impl OnlineLearner {
             ant_reward: vec![0.0; ant_count],
             scratch: vec![0.0; EXPANDED_LEN],
             grad: vec![0.0; LEARNABLE],
+            start: Vec::new(),
             stats: RlStats::default(),
         }
     }
@@ -181,6 +192,9 @@ impl OnlineLearner {
 
     /// After ants act: turn their events into rewards and nudge the shared brain.
     pub fn apply(&mut self, ants: &Ants, brain: &mut Brain) {
+        if self.start.is_empty() {
+            self.start = brain.genome()[..LEARNABLE].to_vec();
+        }
         self.grad.fill(0.0);
         let mut n = 0u32;
         let mut tick_reward = 0.0f32;
@@ -223,10 +237,10 @@ impl OnlineLearner {
             norm = self.params.max_step;
         }
         if norm > 0.0 {
-            let grad = &self.grad;
+            let (grad, start, pull) = (&self.grad, &self.start, self.params.anchor);
             brain.update_genome(|genes| {
-                for (w, d) in genes[..LEARNABLE].iter_mut().zip(grad) {
-                    *w += d;
+                for ((w, d), s) in genes[..LEARNABLE].iter_mut().zip(grad).zip(start) {
+                    *w += d - pull * (*w - s);
                 }
             });
             self.stats.updates += 1;

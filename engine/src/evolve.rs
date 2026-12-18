@@ -86,7 +86,8 @@ pub fn score(m: &Metrics, r: &Rewards, ants: usize) -> f64 {
         + f64::from(m.material_dropped) * f64::from(r.material_dropped)
         + f64::from(m.material_pushed) * f64::from(r.material_pushed)
         + f64::from(m.blocked_moves) * f64::from(r.blocked)
-        + f64::from(m.wading) * f64::from(r.in_water);
+        + f64::from(m.wading) * f64::from(r.in_water)
+        + f64::from(m.food_dropped) * f64::from(r.food_dropped);
     s * 100.0 / ants.max(1) as f64
 }
 
