@@ -85,6 +85,7 @@ export function App() {
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
   const [view, setView] = useState<'3d' | 'map' | 'nest'>(params.get('view') === 'map' ? 'map' : params.get('view') === 'nest' ? 'nest' : '3d');
   const [nestWorkers, setNestWorkersState] = useState(40);
+  const [cutaway, setCutaway] = useState(false);
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
   const [tool, setTool] = useState<ToolId>('inspect');
   const [brush, setBrush] = useState(2);
@@ -362,7 +363,7 @@ export function App() {
               })()}
             </>
           ) : view === '3d' ? (
-            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
+            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} cutaway={cutaway} />
           ) : (
             <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={false} />
           )}
@@ -370,6 +371,11 @@ export function App() {
             <div className="rounded-md bg-canvas/85 backdrop-blur-sm">
               <Segmented label="World view" value={view} onChange={setView} options={[{ value: '3d', label: '3D' }, { value: 'map', label: 'Map' }, { value: 'nest', label: 'Nest underground' }]} />
             </div>
+            {view === '3d' && (
+              <button aria-pressed={cutaway} onClick={() => setCutaway(!cutaway)} className={`${btn} ${cutaway ? 'border-accent text-accent' : ''}`}>
+                {cutaway ? 'Hide nest' : 'Show nest underground'}
+              </button>
+            )}
             {view === '3d' && selected !== null && (
               <button aria-pressed={follow} onClick={() => setFollow(!follow)} className={`${btn} ${follow ? 'border-accent text-accent' : ''}`}>
                 {follow ? 'Following' : 'Follow'} ant {selected}
