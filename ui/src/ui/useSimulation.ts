@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { WorldRenderer, Layers } from '../render/worldRenderer';
+import type { Layers, WorldDrawer } from '../render/worldRenderer';
 import type { EngineInfo } from '../engine/engine';
-import type { FromSimWorker, LiveFrame, RunRequest, SimSpeed, ToSimWorker } from '../workers/protocol';
+import type { FromSimWorker, LiveFrame, RunRequest, SimSpeed, StaticFrame, ToSimWorker } from '../workers/protocol';
 
 /**
  * Owns the simulation worker. Frames go straight to the canvas renderer (no
@@ -9,9 +9,10 @@ import type { FromSimWorker, LiveFrame, RunRequest, SimSpeed, ToSimWorker } from
  */
 export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autoplay: boolean) {
   const workerRef = useRef<Worker | null>(null);
-  const rendererRef = useRef<WorldRenderer | null>(null);
+  const rendererRef = useRef<WorldDrawer | null>(null);
+  const staticRef = useRef<StaticFrame | null>(null);
   const frameRef = useRef<LiveFrame | null>(null);
-  const layersRef = useRef<Layers>({ pheromone: true, scent: false, water: true });
+  const layersRef = useRef<Layers>({ jobRings: true, pheromone: true, scent: false, water: true });
   const lastStats = useRef(0);
   const [stats, setStats] = useState<LiveFrame | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +26,10 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     worker.onmessage = (e: MessageEvent<FromSimWorker>) => {
       const m = e.data;
       if (m.type === 'ready') setInfo(m.info);
-      else if (m.type === 'static') rendererRef.current?.setStatic(m);
+      else if (m.type === 'static') {
+        staticRef.current = m;
+        rendererRef.current?.setStatic(m);
+      }
       else if (m.type === 'error') setError(m.message);
       else {
         frameRef.current = m;
@@ -45,6 +49,15 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     // initial setup only; later changes go through init()
   }, []);
 
+  /** Switch the active view (2D map or 3D); the new one is filled with the latest state at once. */
+  const attach = useCallback((r: WorldDrawer | null) => {
+    rendererRef.current = r;
+    if (r && staticRef.current) {
+      r.setStatic(staticRef.current);
+      if (frameRef.current) r.draw(frameRef.current, layersRef.current);
+    }
+  }, []);
+
   const redraw = useCallback(() => {
     if (frameRef.current) rendererRef.current?.draw(frameRef.current, layersRef.current);
   }, []);
@@ -53,7 +66,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     stats,
     error,
     info,
-    rendererRef,
+    attach,
     layersRef,
     redraw,
     init: (run: RunRequest) => send({ type: 'init', run }),

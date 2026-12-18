@@ -3,7 +3,15 @@ import type { LiveFrame, StaticFrame } from '../workers/protocol';
 
 export const JOB_COLORS = ['#7dd3fc', '#fbbf24', '#fb7185', '#64748b'] as const;
 
+/** Anything that can draw the world (2D map or 3D view). */
+export interface WorldDrawer {
+  setStatic(s: StaticFrame): void;
+  draw(f: LiveFrame, layers: Layers): void;
+}
+
 export interface Layers {
+  /** 3D only: coloured ring under each ant showing its job. */
+  jobRings: boolean;
   pheromone: boolean;
   scent: boolean;
   water: boolean;
@@ -13,7 +21,7 @@ export interface Layers {
  * Draws the world with Canvas 2D. The grid is painted pixel-per-cell into an
  * ImageData, scaled up without smoothing, then ants are drawn on top.
  */
-export class WorldRenderer {
+export class WorldRenderer implements WorldDrawer {
   private ctx: CanvasRenderingContext2D;
   private grid = document.createElement('canvas');
   private gctx: CanvasRenderingContext2D;

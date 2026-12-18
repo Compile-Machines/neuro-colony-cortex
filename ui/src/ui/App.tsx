@@ -3,7 +3,7 @@ import { JOB_COLORS } from '../render/worldRenderer';
 import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
 import type { RunRequest, SimSpeed } from '../workers/protocol';
 import { useSimulation } from './useSimulation';
-import { WorldView } from './WorldView';
+import { World3DView, WorldMapView } from './WorldView';
 
 const JOB_KEYS = ['jobSearching', 'jobCarrying', 'jobBuilding', 'jobResting'];
 
@@ -59,7 +59,8 @@ export function App() {
     Math.max(MIN_ANTS, Math.min(MAX_ANTS, Number(params.get('ants')) || DEFAULT_ANTS)),
   );
   const [pheromones, setPheromones] = useState(true);
-  const [layers, setLayers] = useState({ pheromone: true, scent: false, water: true });
+  const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
+  const [view, setView] = useState<'3d' | 'map'>(params.get('view') === 'map' ? 'map' : '3d');
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
 
   const setup = (): RunRequest => ({ presetId: preset, seed, antCount, pheromonesEnabled: pheromones });
@@ -131,6 +132,7 @@ export function App() {
           <p className="mt-1 text-xs text-lab-muted">Ant-to-ant signals and the colony signal arrive in Stage 2.</p>
         </Panel>
         <Panel title="Show layers">
+          <Toggle label="Job rings under ants (3D)" checked={layers.jobRings} onChange={(v) => setLayer('jobRings', v)} />
           <Toggle label="Pheromone trails" checked={layers.pheromone} onChange={(v) => setLayer('pheromone', v)} />
           <Toggle label="Food scent" checked={layers.scent} onChange={(v) => setLayer('scent', v)} />
           <Toggle label="Water" checked={layers.water} onChange={(v) => setLayer('water', v)} />
@@ -150,13 +152,30 @@ export function App() {
       {/* Center: world and brain view */}
       <main className="grid min-h-0 grid-cols-2 gap-2">
         <div className="relative min-h-0 overflow-hidden rounded-md border border-lab-line bg-black">
-          <WorldView rendererRef={sim.rendererRef} onResize={sim.redraw} />
+          {view === '3d' ? <World3DView attach={sim.attach} /> : <WorldMapView attach={sim.attach} onResize={sim.redraw} />}
+          <div className="absolute top-2 left-2 flex gap-1" role="group" aria-label="World view">
+            {(['3d', 'map'] as const).map((v) => (
+              <button
+                key={v}
+                aria-pressed={view === v}
+                onClick={() => setView(v)}
+                className={`rounded border px-2.5 py-1 text-xs font-medium backdrop-blur ${view === v ? 'border-lab-accent bg-lab-panel/90 text-lab-accent' : 'border-lab-line bg-lab-panel/70 text-lab-text hover:border-lab-accent'}`}
+              >
+                {v === '3d' ? '3D' : 'Map'}
+              </button>
+            ))}
+          </div>
+          {view === '3d' && (
+            <p className="pointer-events-none absolute right-2 bottom-2 rounded bg-lab-panel/80 px-2 py-1 text-xs text-lab-muted">
+              Drag to orbit, scroll to zoom, right-drag to pan
+            </p>
+          )}
         </div>
         <div className="flex min-h-0 flex-col items-center justify-center rounded-md border border-dashed border-lab-line bg-lab-panel p-6 text-center">
-          <h2 className="mb-2 font-semibold">Live brain view</h2>
+          <h2 className="mb-2 font-semibold">Live brain view (3D)</h2>
           <p className="max-w-sm text-sm text-lab-muted">
-            Arrives in Stage 4. Right now ants have no neural network, so there is no neuron activity to show, and
-            nothing is drawn here.
+            Arrives in Stage 4 as an orbitable 3D network, one node per ant. Right now ants have no neural network, so
+            there is no neuron activity to show, and nothing is drawn here.
           </p>
         </div>
       </main>
