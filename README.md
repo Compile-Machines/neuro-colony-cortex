@@ -9,6 +9,7 @@ A local web app where an ant colony works as one brain. A simplified model, not 
 
 ## Run
 
+    cd ui
     npm install
     npm run dev        # builds the engine, then http://localhost:5173
     npm test           # Rust engine tests + WebAssembly tests
@@ -27,7 +28,7 @@ URL options: `?preset=stream&seed=7&ants=400&speed=3&autoplay=1`
 - **Workers:** each Web Worker loads its own engine instance. Nothing is shared
   between them, so results cannot depend on how many workers run.
 - **Zero-copy:** the page reads grid and ant arrays straight from engine memory.
-- **UI: TypeScript + React + Tailwind** for panels only; the world is drawn on Canvas.
+- **UI: TypeScript + React + Tailwind** (`ui/`) for panels only; the world is drawn on Canvas.
 
 ## Layout
 
@@ -38,9 +39,11 @@ URL options: `?preset=stream&seed=7&ants=400&speed=3&autoplay=1`
   - `ants.rs` senses (13 inputs) and actions (6 outputs); `controller.rs` decides outputs
   - `sim.rs` one seeded run; `rng.rs` seeded random numbers; `ffi.rs` the WebAssembly interface
 - `engine/tests/` water, field, ant-action and determinism tests
-- `src/engine/` TypeScript wrapper for the engine and its WebAssembly test
-- `src/workers/` simulation worker and its message protocol
-- `src/render/` Canvas world renderer; `src/ui/` React shell
+- `ui/` the frontend (Vite app)
+  - `ui/scripts/build-engine.mjs` compiles `engine/` to WebAssembly into `ui/src/engine/`
+  - `ui/src/engine/` TypeScript wrapper for the engine and its WebAssembly test
+  - `ui/src/workers/` simulation worker and its message protocol
+  - `ui/src/render/` Canvas world renderer; `ui/src/ui/` React shell
 
 ## Build stages
 
