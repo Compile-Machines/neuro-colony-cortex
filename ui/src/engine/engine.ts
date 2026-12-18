@@ -9,7 +9,7 @@ export interface WorldConfig {
   height: number;
   terrain: { roughness: number; slope: number };
   nest: { x: number; y: number; radius: number };
-  food: { clusters: number; perCluster: number; spread: number; minNestDistance: number };
+  food: { clusters: number; perCluster: number; spread: number; minNestDistance: number; regrowPerMinute?: number };
   twigs: number;
   pebbles: number;
   walls: number;
@@ -22,10 +22,105 @@ export interface SimSetup {
   antCount: number;
   seed: number;
   pheromonesEnabled?: boolean;
-  /** 'neural' (default): ants run neural networks. 'random': no brain (baseline). */
-  controller?: 'neural' | 'random';
+  /** 'neural' (default): ants run neural networks. 'random': no brain (baseline).
+   *  'instinct': the hand-written demonstrator that pretraining imitates (not a network). */
+  controller?: ControllerKind;
   /** Trained weights; omit for an untrained brain with random weights from the seed. */
   genome?: number[];
+}
+
+export type ControllerKind = 'neural' | 'random' | 'instinct';
+
+/** Reward per event, per ant per tick (engine/src/learning.rs Rewards). */
+export interface Rewards {
+  foodPicked: number;
+  foodDelivered: number;
+  materialPicked: number;
+  materialDropped: number;
+  materialPushed: number;
+  blocked: number;
+  inWater: number;
+  foodDropped: number;
+}
+
+export interface RlParams {
+  rate: number;
+  traceDecay: number;
+  baselineRate: number;
+  maxStep: number;
+  anchor: number;
+}
+
+export interface PretrainConfig {
+  seed: number;
+  worlds?: WorldConfig[];
+  antCount?: number;
+  ticks?: number;
+  rounds?: number;
+  epochsPerRound?: number;
+  window?: number;
+  burnIn?: number;
+  learningRate?: number;
+  batch?: number;
+}
+
+export interface Fit {
+  loss: number;
+  turnError: number;
+  actionAgreement: number;
+}
+
+export interface EpochReport {
+  round: number;
+  epoch: number;
+  demoFraction: number;
+  samples: number;
+  train: Fit;
+  heldOut: Fit;
+}
+
+export interface PretrainReport {
+  done: number;
+  total: number;
+  finished: boolean;
+  trainSamples: number;
+  heldOutSamples: number;
+  history: EpochReport[];
+}
+
+export interface EvolveConfig {
+  seed: number;
+  world: WorldConfig;
+  rewards: Rewards;
+  population: number;
+  elite: number;
+  tournament: number;
+  worldsPerEval: number;
+  ticks: number;
+  antCount: number;
+  mutation: number;
+  crossover: number;
+  learnInLife: boolean;
+  lamarckian: boolean;
+  rl?: Partial<RlParams>;
+}
+
+export interface EvalResult {
+  fitness: number;
+  foodDelivered: number;
+  foodPickedUp: number;
+  materialPickedUp: number;
+  blockedMoves: number;
+  learned?: number[];
+}
+
+export interface GenReport {
+  generation: number;
+  best: number;
+  mean: number;
+  worst: number;
+  mutation: number;
+  bestEver: number;
 }
 
 export interface EngineInfo {
@@ -38,14 +133,21 @@ export interface EngineInfo {
   ticksPerSecond: number;
   minAnts: number;
   maxAnts: number;
+  eventNames: string[];
 }
+
+/** Bit flags in the AntEvents field (engine/src/ants.rs event). */
+export const AntEvent = {
+  FoodPicked: 1, FoodDelivered: 2, MaterialPicked: 4, MaterialDropped: 8, MaterialPushed: 16,
+  Blocked: 32, InWater: 64, FoodDropped: 128,
+} as const;
 
 /** Mirrors `ffi::field` in Rust. */
 export const Field = {
   Water: 0, Pheromone: 1, Scent: 2, Food: 3, MaterialType: 4, MaterialCount: 5,
   Elevation: 6, Wall: 7, Nest: 8, WaterDrain: 9,
   AntX: 10, AntY: 11, AntHeading: 12, AntCarrying: 13, AntJob: 14, AntAlive: 15,
-  AntInputs: 16, AntHidden: 17, AntOutputs: 18, ColonyPotential: 19, ColonyFired: 20,
+  AntInputs: 16, AntHidden: 17, AntOutputs: 18, ColonyPotential: 19, ColonyFired: 20, AntEvents: 21,
 } as const;
 
 /** Mirrors `edit::tool` in Rust. */
@@ -59,7 +161,7 @@ const FLOAT_FIELDS = new Set<number>([
 const PER_ANT: Record<number, number> = {
   [Field.AntX]: 1, [Field.AntY]: 1, [Field.AntHeading]: 1, [Field.AntCarrying]: 1, [Field.AntJob]: 1,
   [Field.AntAlive]: 1, [Field.AntInputs]: 13, [Field.AntHidden]: 12, [Field.AntOutputs]: 6,
-  [Field.ColonyPotential]: 1, [Field.ColonyFired]: 1,
+  [Field.ColonyPotential]: 1, [Field.ColonyFired]: 1, [Field.AntEvents]: 1,
 };
 
 interface Exports {
@@ -87,6 +189,57 @@ interface Exports {
   sim_remove_fraction(h: number, fraction: number): number;
   sim_static_version(h: number): number;
   sim_controller_name(h: number): void;
+  sim_set_learning(h: number, on: number, rate: number, ptr: number, len: number): number;
+  sim_learning_stats(h: number): number;
+  sim_genome(h: number): number;
+  pretrain_new(ptr: number, len: number): number;
+  pretrain_step(h: number): number;
+  pretrain_report(h: number): void;
+  pretrain_genome(h: number): number;
+  pretrain_free(h: number): void;
+  evaluate_life(cfgPtr: number, cfgLen: number, gPtr: number, gLen: number, seed: number): number;
+  validation_world_seed(seed: number, k: number): number;
+  untrained_genome(seed: number): number;
+  evo_new(cfgPtr: number, cfgLen: number, base: number, baseLen: number): number;
+  evo_restore(ptr: number, len: number): number;
+  evo_tasks(h: number): void;
+  evo_individual(h: number, i: number): number;
+  evo_advance(h: number, ptr: number, len: number): number;
+  evo_best(h: number): number;
+  evo_snapshot(h: number): void;
+  evo_free(h: number): void;
+}
+
+/** Bytes placed in engine memory for one call, then freed. */
+function withBytes<T>(x: Exports, bytes: Uint8Array, f: (ptr: number, len: number) => T): T {
+  const len = Math.max(1, bytes.length);
+  const p = x.alloc(len);
+  new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+  try {
+    return f(p, bytes.length);
+  } finally {
+    x.dealloc(p, len);
+  }
+}
+
+function withJson<T>(x: Exports, value: unknown, f: (ptr: number, len: number) => T): T {
+  return withBytes(x, new TextEncoder().encode(JSON.stringify(value)), f);
+}
+
+function withF32<T>(x: Exports, values: ArrayLike<number> | null, f: (ptr: number, len: number) => T): T {
+  if (!values || values.length === 0) return f(0, 0);
+  const arr = Float32Array.from(values as ArrayLike<number>);
+  return withBytes(x, new Uint8Array(arr.buffer), (p) => f(p, arr.length));
+}
+
+/** Live learning numbers (engine/src/learning.rs RlStats). */
+export interface LearningStats {
+  on: boolean;
+  totalReward: number;
+  tickReward: number;
+  updates: number;
+  lastStep: number;
+  travelled: number;
 }
 
 export class Engine {
@@ -107,6 +260,46 @@ export class Engine {
     return new Engine(instance.exports as unknown as Exports);
   }
 
+  /** Copy of `len` f32 values at `ptr` in engine memory. */
+  private f32Copy(ptr: number, len = this.info.genomeLength): Float32Array {
+    return new Float32Array(this.x.memory.buffer, ptr, len).slice();
+  }
+
+  /** Supervised pretraining run (starts from the untrained brain for `cfg.seed`). */
+  createPretrainer(cfg: PretrainConfig): Pretrainer {
+    const h = withJson(this.x, cfg, (p, l) => this.x.pretrain_new(p, l));
+    if (!h) throw new Error(this.readOut());
+    return new Pretrainer(this.x, h, () => this.readOut(), (ptr) => this.f32Copy(ptr));
+  }
+
+  /** One colony life for evolution. Pure: same arguments, same result. */
+  evaluateLife(cfg: EvolveConfig, genome: ArrayLike<number>, seed: number): EvalResult {
+    const ok = withJson(this.x, cfg, (cp, cl) => withF32(this.x, genome, (gp, gl) => this.x.evaluate_life(cp, cl, gp, gl, seed >>> 0)));
+    if (!ok) throw new Error(this.readOut());
+    return JSON.parse(this.readOut());
+  }
+
+  validationSeed(seed: number, k: number): number {
+    return this.x.validation_world_seed(seed >>> 0, k) >>> 0;
+  }
+
+  /** The untrained brain the sandbox shows for this seed. */
+  untrainedGenome(seed: number): Float32Array {
+    return this.f32Copy(this.x.untrained_genome(seed >>> 0));
+  }
+
+  createEvolution(cfg: EvolveConfig, base: ArrayLike<number> | null): Evolution {
+    const h = withJson(this.x, cfg, (cp, cl) => withF32(this.x, base, (bp, bl) => this.x.evo_new(cp, cl, bp, bl)));
+    if (!h) throw new Error(this.readOut());
+    return new Evolution(this.x, h, () => this.readOut(), (ptr) => this.f32Copy(ptr));
+  }
+
+  restoreEvolution(snapshotJson: string): Evolution {
+    const h = withBytes(this.x, new TextEncoder().encode(snapshotJson), (p, l) => this.x.evo_restore(p, l));
+    if (!h) throw new Error(this.readOut());
+    return new Evolution(this.x, h, () => this.readOut(), (ptr) => this.f32Copy(ptr));
+  }
+
   private readOut(): string {
     return new TextDecoder().decode(new Uint8Array(this.x.memory.buffer, this.x.out_ptr(), this.x.out_len()));
   }
@@ -118,7 +311,62 @@ export class Engine {
     const h = this.x.sim_new(p, bytes.length);
     this.x.dealloc(p, bytes.length);
     if (!h) throw new Error(this.readOut());
-    return new Sim(this.x, h, this.info.statFields, () => this.readOut());
+    return new Sim(this.x, h, this.info.statFields, () => this.readOut(), this.info.genomeLength);
+  }
+}
+
+export class Pretrainer {
+  constructor(private x: Exports, private h: number, private readOut: () => string, private copy: (ptr: number) => Float32Array) {}
+
+  /** One unit of work; true when finished. */
+  step(): boolean {
+    return this.x.pretrain_step(this.h) === 1;
+  }
+
+  report(): PretrainReport {
+    this.x.pretrain_report(this.h);
+    return JSON.parse(this.readOut());
+  }
+
+  genome(): Float32Array {
+    return this.copy(this.x.pretrain_genome(this.h));
+  }
+
+  free(): void {
+    this.x.pretrain_free(this.h);
+  }
+}
+
+export class Evolution {
+  constructor(private x: Exports, private h: number, private readOut: () => string, private copy: (ptr: number) => Float32Array) {}
+
+  /** This generation's evaluations: [individual, world seed]. */
+  tasks(): [number, number][] {
+    this.x.evo_tasks(this.h);
+    return JSON.parse(this.readOut());
+  }
+
+  individual(i: number): Float32Array {
+    return this.copy(this.x.evo_individual(this.h, i));
+  }
+
+  advance(results: EvalResult[]): GenReport {
+    const ok = withJson(this.x, results, (p, l) => this.x.evo_advance(this.h, p, l));
+    if (!ok) throw new Error(this.readOut());
+    return JSON.parse(this.readOut());
+  }
+
+  best(): Float32Array {
+    return this.copy(this.x.evo_best(this.h));
+  }
+
+  snapshot(): string {
+    this.x.evo_snapshot(this.h);
+    return this.readOut();
+  }
+
+  free(): void {
+    this.x.evo_free(this.h);
   }
 }
 
@@ -128,7 +376,13 @@ export class Sim {
   readonly antCount: number;
   private freed = false;
 
-  constructor(private x: Exports, private h: number, private statFields: string[], private readOut: () => string) {
+  constructor(
+    private x: Exports,
+    private h: number,
+    private statFields: string[],
+    private readOut: () => string,
+    private genomeLength: number,
+  ) {
     this.width = x.sim_width(h);
     this.height = x.sim_height(h);
     this.antCount = x.sim_ant_count(h);
@@ -161,6 +415,22 @@ export class Sim {
 
   staticVersion(): number {
     return this.x.sim_static_version(this.h);
+  }
+
+  /** Learning during life on/off. Returns false if the ants have no neural brain to learn with. */
+  setLearning(on: boolean, rate: number, rewards?: Rewards): boolean {
+    return withJson(this.x, rewards ?? {}, (p, l) => this.x.sim_set_learning(this.h, on ? 1 : 0, rate, p, l)) === 1;
+  }
+
+  learningStats(): LearningStats {
+    const a = new Float64Array(this.x.memory.buffer, this.x.sim_learning_stats(this.h), 6);
+    return { on: a[0] === 1, totalReward: a[1], tickReward: a[2], updates: a[3], lastStep: a[4], travelled: a[5] };
+  }
+
+  /** Copy of the colony brain's current genes, or null without a neural brain. */
+  genome(): Float32Array | null {
+    const p = this.x.sim_genome(this.h);
+    return p ? new Float32Array(this.x.memory.buffer, p, this.genomeLength).slice() : null;
   }
 
   controllerName(): string {

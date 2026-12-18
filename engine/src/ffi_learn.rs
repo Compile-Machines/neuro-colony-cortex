@@ -1,0 +1,285 @@
+//! WebAssembly interface for learning: live reinforcement learning in the sandbox,
+//! supervised pretraining, and evolution (coordinator + per-worker evaluation).
+//! Same conventions as ffi.rs: JSON in through `alloc`ed bytes, JSON out through OUT.
+
+use std::cell::RefCell;
+
+use crate::brain::{Brain, GENOME_LEN};
+use crate::evolve::{EvalResult, EvolveConfig, Evolution, Snapshot, evaluate, validation_seed};
+use crate::ffi::set_out;
+use crate::learning::{OnlineLearner, RlParams};
+use crate::rng::{Rng, derive_seed};
+use crate::sim::Simulation;
+use crate::supervised::{PretrainConfig, Pretrainer};
+
+thread_local! {
+    static LEARN_STATS: RefCell<[f64; 6]> = const { RefCell::new([0.0; 6]) };
+    static LEARNED: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
+unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 { &[] } else { unsafe { core::slice::from_raw_parts(ptr, len) } }
+}
+
+unsafe fn genome_at(ptr: *const f32, len: usize) -> Option<Vec<f32>> {
+    (len == GENOME_LEN && !ptr.is_null()).then(|| unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec())
+}
+
+// ---------- live learning in the sandbox ----------
+
+/// Turn learning during life on or off. On: rewards from JSON (empty = foraging), learning
+/// rate `rate`. Returns 1 if the colony has a neural brain to learn with. Turning it off
+/// keeps whatever was learned.
+///
+/// # Safety
+/// `h` must be a live simulation; `ptr`/`len` readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_set_learning(h: *mut Simulation, on: u32, rate: f32, ptr: *const u8, len: usize) -> u32 {
+    let s = unsafe { &mut *h };
+    let n = s.ants.count;
+    let rewards = serde_json::from_slice(unsafe { bytes(ptr, len) }).unwrap_or_default();
+    let Some(nc) = s.controller.as_neural() else { return 0 };
+    if on == 0 {
+        nc.learner = None;
+    } else if let Some(l) = &mut nc.learner {
+        l.params.rate = rate;
+        l.set_rewards(rewards);
+    } else {
+        nc.learner = Some(OnlineLearner::new(n, rewards, RlParams { rate, ..RlParams::default() }));
+    }
+    1
+}
+
+/// [on, total reward, reward last tick, updates, last step size, total weight movement].
+///
+/// # Safety
+/// `h` must be a live simulation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_learning_stats(h: *mut Simulation) -> *const f64 {
+    let s = unsafe { &mut *h };
+    let v = match s.controller.as_neural().and_then(|nc| nc.learner.as_ref()) {
+        Some(l) => [1.0, l.stats.total_reward, f64::from(l.stats.tick_reward), l.stats.updates as f64, f64::from(l.stats.last_step), l.stats.travelled],
+        None => [0.0; 6],
+    };
+    LEARN_STATS.with(|b| {
+        *b.borrow_mut() = v;
+        b.borrow().as_ptr()
+    })
+}
+
+/// The colony brain's current genes (GENOME_LEN f32), or null without a neural brain.
+///
+/// # Safety
+/// `h` must be a live simulation. Valid until the next step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_genome(h: *mut Simulation) -> *const f32 {
+    let s = unsafe { &*h };
+    s.controller.brain().map_or(core::ptr::null(), |b| b.genome().as_ptr())
+}
+
+// ---------- supervised pretraining ----------
+
+/// New pretraining run from a JSON PretrainConfig. Starts from the untrained brain for `seed`
+/// (the same one the sandbox shows), so before/after are directly comparable.
+///
+/// # Safety
+/// `ptr`/`len` readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pretrain_new(ptr: *const u8, len: usize) -> *mut Pretrainer {
+    match serde_json::from_slice::<PretrainConfig>(unsafe { bytes(ptr, len) }) {
+        Ok(cfg) => {
+            let brain = Brain::random(&mut Rng::new(derive_seed(cfg.seed, &[3])));
+            Box::into_raw(Box::new(Pretrainer::new(cfg, brain)))
+        }
+        Err(e) => {
+            set_out(format!("invalid pretraining config: {e}"));
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// One unit of work (record a round of data, or train one epoch). Returns 1 when finished.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pretrain_step(h: *mut Pretrainer) -> u32 {
+    u32::from(unsafe { &mut *h }.step())
+}
+
+/// Progress and history as JSON (into OUT).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pretrain_report(h: *mut Pretrainer) {
+    let p = unsafe { &*h };
+    let (done, total) = p.progress();
+    let (train, held) = p.dataset_samples();
+    set_out(
+        serde_json::json!({
+            "done": done, "total": total, "finished": p.done(),
+            "trainSamples": train, "heldOutSamples": held,
+            "history": p.history,
+        })
+        .to_string(),
+    );
+}
+
+/// Current genes of the network being trained.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pretrain_genome(h: *mut Pretrainer) -> *const f32 {
+    unsafe { &*h }.brain.genome().as_ptr()
+}
+
+/// # Safety
+/// `h` from `pretrain_new`, freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pretrain_free(h: *mut Pretrainer) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h) });
+    }
+}
+
+// ---------- evolution: one evaluation (runs in each worker) ----------
+
+/// Run one colony life. JSON EvolveConfig, genome, world seed. Result JSON into OUT.
+///
+/// # Safety
+/// Pointers readable with the given lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evaluate_life(cfg_ptr: *const u8, cfg_len: usize, g_ptr: *const f32, g_len: usize, seed: u32) -> u32 {
+    let cfg: EvolveConfig = match serde_json::from_slice(unsafe { bytes(cfg_ptr, cfg_len) }) {
+        Ok(c) => c,
+        Err(e) => {
+            set_out(format!("invalid evolution config: {e}"));
+            return 0;
+        }
+    };
+    let Some(g) = (unsafe { genome_at(g_ptr, g_len) }) else {
+        set_out("genome has the wrong length".into());
+        return 0;
+    };
+    set_out(serde_json::to_string(&evaluate(&cfg, &g, seed)).unwrap_or_default());
+    1
+}
+
+/// Seed of the k-th world never used in training.
+#[unsafe(no_mangle)]
+pub extern "C" fn validation_world_seed(seed: u32, k: u32) -> u32 {
+    validation_seed(seed, k)
+}
+
+/// The untrained brain for a seed (as the sandbox makes it), into a buffer read with `learned_ptr`.
+#[unsafe(no_mangle)]
+pub extern "C" fn untrained_genome(seed: u32) -> *const f32 {
+    let g = Brain::random(&mut Rng::new(derive_seed(seed, &[3]))).genome().to_vec();
+    LEARNED.with(|b| {
+        *b.borrow_mut() = g;
+        b.borrow().as_ptr()
+    })
+}
+
+// ---------- evolution: the coordinator ----------
+
+/// New evolution from JSON EvolveConfig, optionally starting from a base genome (len 0 = random).
+///
+/// # Safety
+/// Pointers readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_new(cfg_ptr: *const u8, cfg_len: usize, base: *const f32, base_len: usize) -> *mut Evolution {
+    match serde_json::from_slice::<EvolveConfig>(unsafe { bytes(cfg_ptr, cfg_len) }) {
+        Ok(cfg) => Box::into_raw(Box::new(Evolution::new(cfg, unsafe { genome_at(base, base_len) }))),
+        Err(e) => {
+            set_out(format!("invalid evolution config: {e}"));
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// Resume from a JSON Snapshot (autosave). Null if it is invalid.
+///
+/// # Safety
+/// Pointers readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_restore(ptr: *const u8, len: usize) -> *mut Evolution {
+    match serde_json::from_slice::<Snapshot>(unsafe { bytes(ptr, len) }).ok().and_then(Evolution::restore) {
+        Some(e) => Box::into_raw(Box::new(e)),
+        None => {
+            set_out("saved evolution could not be read".into());
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// This generation's evaluations as JSON [[individual, worldSeed], ...] (into OUT).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_tasks(h: *mut Evolution) {
+    set_out(serde_json::to_string(&unsafe { &*h }.tasks()).unwrap_or_default());
+}
+
+/// Genes of individual `i` (GENOME_LEN f32).
+///
+/// # Safety
+/// `h` must be a live handle; `i` < population.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_individual(h: *mut Evolution, i: u32) -> *const f32 {
+    unsafe { &*h }.population.get(i as usize).map_or(core::ptr::null(), |g| g.as_ptr())
+}
+
+/// Breed the next generation from a JSON array of results in task order. Report JSON into OUT.
+///
+/// # Safety
+/// `h` live; pointers readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_advance(h: *mut Evolution, ptr: *const u8, len: usize) -> u32 {
+    let e = unsafe { &mut *h };
+    match serde_json::from_slice::<Vec<EvalResult>>(unsafe { bytes(ptr, len) }) {
+        Ok(r) if r.len() == e.tasks().len() => {
+            let report = e.advance(&r);
+            set_out(serde_json::to_string(&report).unwrap_or_default());
+            1
+        }
+        Ok(_) => {
+            set_out("wrong number of results".into());
+            0
+        }
+        Err(err) => {
+            set_out(format!("invalid results: {err}"));
+            0
+        }
+    }
+}
+
+/// Best genome found so far.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_best(h: *mut Evolution) -> *const f32 {
+    unsafe { &*h }.best.as_ptr()
+}
+
+/// Full state as JSON (into OUT), for autosave and resume.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_snapshot(h: *mut Evolution) {
+    set_out(serde_json::to_string(&unsafe { &*h }.snapshot()).unwrap_or_default());
+}
+
+/// # Safety
+/// `h` from `evo_new`/`evo_restore`, freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn evo_free(h: *mut Evolution) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h) });
+    }
+}
