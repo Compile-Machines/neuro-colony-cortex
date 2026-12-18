@@ -28,6 +28,7 @@ export class WorldRenderer implements WorldDrawer {
   private base: Uint8ClampedArray | null = null;
   private image: ImageData | null = null;
   private stat: StaticFrame | null = null;
+  private view = { ox: 0, oy: 0, scale: 1, dpr: 1 };
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -51,6 +52,16 @@ export class WorldRenderer implements WorldDrawer {
       base[i * 4] = r; base[i * 4 + 1] = g; base[i * 4 + 2] = b; base[i * 4 + 3] = 255;
     }
     this.base = base;
+  }
+
+  /** Grid position under a screen point, or null outside the map. */
+  gridAt(clientX: number, clientY: number): { x: number; y: number } | null {
+    const s = this.stat;
+    if (!s) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const { ox, oy, scale, dpr } = this.view;
+    const x = ((clientX - r.left) * dpr - ox) / scale, y = ((clientY - r.top) * dpr - oy) / scale;
+    return x >= 0 && y >= 0 && x < s.width && y < s.height ? { x, y } : null;
   }
 
   draw(f: LiveFrame, layers: Layers): void {
@@ -94,6 +105,7 @@ export class WorldRenderer implements WorldDrawer {
     }
     const scale = Math.min(c.width / s.width, c.height / s.height);
     const ox = (c.width - s.width * scale) / 2, oy = (c.height - s.height * scale) / 2;
+    this.view = { ox, oy, scale, dpr };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#05080c';
     ctx.fillRect(0, 0, c.width, c.height);

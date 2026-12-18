@@ -23,6 +23,34 @@ function hash01(i: number, salt: number): number {
   return (h >>> 0) / 4294967296;
 }
 
+export type Interaction =
+  | { mode: 'inspect' }
+  | { mode: 'paint'; radius: number };
+
+export interface WorldEvents {
+  /** Inspect mode: user clicked; ant index under the cursor or null. */
+  onSelectAnt?(ant: number | null): void;
+  /** Paint mode: apply the current tool at grid position (x, y). */
+  onPaint?(x: number, y: number): void;
+}
+
+/** Vertical sky gradient, like a soft daylight backdrop. */
+function skyTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 256;
+  const g = c.getContext('2d')!;
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#7fb3e6');
+  grad.addColorStop(0.55, '#cfe2f2');
+  grad.addColorStop(1, '#f1efe6');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 4, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 /** Grid mesh with one vertex per cell centre. */
 function gridGeometry(w: number, h: number): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
@@ -83,17 +111,33 @@ export class World3D {
 
   private tmp = new THREE.Object3D();
 
-  constructor(canvas: HTMLCanvasElement) {
+  // Interaction.
+  private canvas: HTMLCanvasElement;
+  private raycaster = new THREE.Raycaster();
+  private interaction: Interaction = { mode: 'inspect' };
+  private events: WorldEvents = {};
+  private brush: THREE.Mesh;
+  private painting = false;
+  private lastPaint = 0;
+  private downAt: { x: number; y: number } | null = null;
+  private selected: number | null = null;
+  private follow = false;
+  private marker: THREE.Mesh;
+  private scenery = new THREE.Group();
+
+  constructor(canvas: HTMLCanvasElement, events: WorldEvents = {}) {
+    this.canvas = canvas;
+    this.events = events;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
 
-    this.scene.background = new THREE.Color(0x0b1016);
-    this.scene.fog = new THREE.Fog(0x0b1016, 160, 340);
-    this.scene.add(new THREE.HemisphereLight(0xa8c0dc, 0x3b2a1c, 1.1));
-    const sun = new THREE.DirectionalLight(0xfff0dc, 2.4);
+    this.scene.background = skyTexture();
+    this.scene.fog = new THREE.Fog(0xe4ebef, 140, 420);
+    this.scene.add(new THREE.HemisphereLight(0xd6e8ff, 0x8a7354, 1.5));
+    const sun = new THREE.DirectionalLight(0xfff3e0, 2.6);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.bias = -0.0005;
@@ -104,7 +148,7 @@ export class World3D {
     sc.far = 400;
     this.scene.add(sun, sun.target);
     this.scene.userData.sun = sun;
-    this.scene.add(this.staticGroup);
+    this.scene.add(this.staticGroup, this.scenery);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
@@ -140,6 +184,23 @@ export class World3D {
     twig.rotateX(Math.PI / 2);
     this.carried[Carry.Twig] = this.instanced(twig, new THREE.MeshStandardMaterial({ color: 0x9a6a3a, roughness: 0.9 }), MAX_ANTS);
     this.carried[Carry.Pebble] = this.instanced(new THREE.DodecahedronGeometry(0.15, 0), new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.8 }), MAX_ANTS);
+
+    // Brush outline (paint tools) and selected-ant marker.
+    const br = new THREE.RingGeometry(0.92, 1, 48);
+    br.rotateX(-Math.PI / 2);
+    this.brush = new THREE.Mesh(br, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthTest: false }));
+    this.brush.renderOrder = 10;
+    this.brush.visible = false;
+    const mk = new THREE.ConeGeometry(0.28, 0.6, 12);
+    mk.rotateX(Math.PI);
+    this.marker = new THREE.Mesh(mk, new THREE.MeshBasicMaterial({ color: 0x22d3ee }));
+    this.marker.visible = false;
+    this.scene.add(this.brush, this.marker);
+
+    canvas.addEventListener('pointerdown', this.onDown);
+    canvas.addEventListener('pointermove', this.onMove);
+    canvas.addEventListener('pointerup', this.onUp);
+    canvas.addEventListener('pointerleave', this.onLeave);
 
     this.loop = this.loop.bind(this);
     this.raf = requestAnimationFrame(this.loop);
@@ -182,14 +243,14 @@ export class World3D {
     tg.computeVertexNormals();
     this.baseColors = new Float32Array(n * 3);
     const span = hi - lo || 1;
-    const soilLo = new THREE.Color(0x3b2c1f), soilHi = new THREE.Color(0x8a6c4a), nestC = new THREE.Color(0x6b4a8c), c = new THREE.Color();
+    const soilLo = new THREE.Color(0xb39a77), soilHi = new THREE.Color(0xeadfc6), nestC = new THREE.Color(0x7a5a3c), c = new THREE.Color();
     for (let i = 0; i < n; i++) {
       c.copy(soilLo).lerp(soilHi, (s.elevation[i] - lo) / span);
       if (s.nest[i]) c.lerp(nestC, 0.65);
       this.baseColors.set([c.r, c.g, c.b], i * 3);
     }
     tg.setAttribute('color', new THREE.BufferAttribute(this.baseColors.slice(), 3));
-    this.terrain = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }));
+    this.terrain = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
     this.terrain.receiveShadow = true;
     this.staticGroup.add(this.terrain);
 
@@ -244,6 +305,8 @@ export class World3D {
     pebGeo.scale(1, 0.7, 1);
     this.pebbles = this.instanced(pebGeo, new THREE.MeshStandardMaterial({ color: 0xa9adb5, roughness: 0.75, flatShading: true }), n * 3);
 
+    this.buildScenery(W, H);
+
     const sun = this.scene.userData.sun as THREE.DirectionalLight;
     sun.position.set(W * 0.5 - 60, 120, H * 0.5 - 40);
     sun.target.position.set(W / 2, 0, H / 2);
@@ -254,6 +317,61 @@ export class World3D {
       this.controls.update();
     }
     this.needsSnap = true;
+  }
+
+  /**
+   * Scenery around the edge of the map: ground, rolling hills and trees.
+   * Pure decoration outside the simulated area; nothing here touches the simulation.
+   */
+  private buildScenery(W: number, H: number): void {
+    this.scenery.traverse((o) => {
+      if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
+    });
+    this.scenery.clear();
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ color: 0xd8ccb2, roughness: 1 }));
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(W / 2, -0.4, H / 2);
+    ground.receiveShadow = true;
+    this.scenery.add(ground);
+
+    const hillMat = [0x5f9447, 0x4c7f3a, 0x77a85a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6e4b2e, roughness: 1 });
+    const leafMat = [0xf1ead2, 0xe4dbc0, 0x8fbf6a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 }));
+    const cx = W / 2, cz = H / 2;
+    const rx = W / 2 + 18, rz = H / 2 + 18;
+    // Hills in a ring beyond the map.
+    for (let k = 0; k < 18; k++) {
+      const a = (k / 18) * Math.PI * 2 + hash01(k, 31) * 0.3;
+      const r = 1.25 + hash01(k, 32) * 0.5;
+      const hill = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), hillMat[k % 3]);
+      const s = 22 + hash01(k, 33) * 26;
+      hill.scale.set(s * 1.6, s * (0.35 + hash01(k, 34) * 0.25), s);
+      hill.position.set(cx + Math.cos(a) * rx * r, -2, cz + Math.sin(a) * rz * r);
+      hill.rotation.y = a;
+      hill.receiveShadow = true;
+      this.scenery.add(hill);
+    }
+    // Trees just outside the map edge.
+    for (let k = 0; k < 26; k++) {
+      const a = (k / 26) * Math.PI * 2 + hash01(k, 41) * 0.2;
+      const r = 1.0 + hash01(k, 42) * 0.22;
+      const x = cx + Math.cos(a) * (W / 2 + 8) * r, z = cz + Math.sin(a) * (H / 2 + 8) * r;
+      const tree = new THREE.Group();
+      const hgt = 7 + hash01(k, 43) * 6;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.7, hgt, 8), trunkMat);
+      trunk.position.y = hgt / 2;
+      trunk.castShadow = true;
+      tree.add(trunk);
+      const leaf = leafMat[k % 3];
+      for (let b = 0; b < 4; b++) {
+        const blob = new THREE.Mesh(new THREE.IcosahedronGeometry(2.6 + hash01(k * 7 + b, 44) * 1.6, 2), leaf);
+        blob.position.set((hash01(k * 7 + b, 45) - 0.5) * 3.5, hgt + (hash01(k * 7 + b, 46) - 0.2) * 2.5, (hash01(k * 7 + b, 47) - 0.5) * 3.5);
+        blob.castShadow = true;
+        tree.add(blob);
+      }
+      tree.position.set(x, -0.4, z);
+      this.scenery.add(tree);
+    }
   }
 
   private clearStatic(): void {
@@ -295,7 +413,7 @@ export class World3D {
         }
         if (layers.pheromone && f.pheromone[i] > 0.01) {
           a = Math.min(0.85, f.pheromone[i] / 6);
-          ca[o] += (0.27 - ca[o]) * a; ca[o + 1] += (0.9 - ca[o + 1]) * a; ca[o + 2] += (0.5 - ca[o + 2]) * a;
+          ca[o] += (0.2 - ca[o]) * a; ca[o + 1] += (0.72 - ca[o + 1]) * a; ca[o + 2] += (0.38 - ca[o + 2]) * a;
         }
       }
     }
@@ -381,8 +499,9 @@ export class World3D {
   private loop(): void {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    this.controls.update();
     this.updateAnts();
+    this.updateFollow();
+    this.controls.update();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -454,7 +573,125 @@ export class World3D {
     }
   }
 
+  // ---------- interaction ----------
+
+  setInteraction(i: Interaction): void {
+    this.interaction = i;
+    const paint = i.mode === 'paint';
+    // While painting, left-drag paints; orbit moves to the right button.
+    this.controls.mouseButtons = paint
+      ? { LEFT: -1 as unknown as THREE.MOUSE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
+      : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    if (paint) this.brush.scale.setScalar(i.radius);
+    else this.brush.visible = false;
+  }
+
+  setEvents(e: WorldEvents): void {
+    this.events = e;
+  }
+
+  setSelected(ant: number | null): void {
+    this.selected = ant;
+  }
+
+  setFollow(on: boolean): void {
+    this.follow = on;
+  }
+
+  /** Grid position under a screen point, or null if off the terrain. */
+  private pickGround(clientX: number, clientY: number): { x: number; y: number } | null {
+    if (!this.terrain) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = this.raycaster.intersectObject(this.terrain, false)[0];
+    return hit ? { x: hit.point.x, y: hit.point.z } : null;
+  }
+
+  /** Closest living ant to a grid position, within maxDist cells. */
+  private nearestAnt(x: number, y: number, maxDist: number): number | null {
+    const f = this.frame;
+    if (!f) return null;
+    let best: number | null = null, bd = maxDist * maxDist;
+    for (let a = 0; a < this.antCount; a++) {
+      if (!f.antAlive[a]) continue;
+      const dx = this.shown.x[a] - x, dy = this.shown.y[a] - y, d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = a; }
+    }
+    return best;
+  }
+
+  private onDown = (e: PointerEvent): void => {
+    if (e.button !== 0) return;
+    this.downAt = { x: e.clientX, y: e.clientY };
+    if (this.interaction.mode === 'paint') {
+      this.painting = true;
+      this.canvas.setPointerCapture(e.pointerId);
+      this.paintAt(e, true);
+    }
+  };
+
+  private onMove = (e: PointerEvent): void => {
+    if (this.interaction.mode !== 'paint') return;
+    const p = this.pickGround(e.clientX, e.clientY);
+    this.brush.visible = !!p;
+    if (p) this.brush.position.set(p.x, this.heightAt(p.x, p.y) + 0.15, p.y);
+    if (this.painting) this.paintAt(e, false);
+  };
+
+  private onUp = (e: PointerEvent): void => {
+    if (e.button !== 0) return;
+    if (this.painting) {
+      this.painting = false;
+      this.canvas.releasePointerCapture(e.pointerId);
+    } else if (this.interaction.mode === 'inspect' && this.downAt) {
+      const moved = Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y);
+      if (moved < 5) {
+        const p = this.pickGround(e.clientX, e.clientY);
+        this.events.onSelectAnt?.(p ? this.nearestAnt(p.x, p.y, 2.5) : null);
+      }
+    }
+    this.downAt = null;
+  };
+
+  private onLeave = (): void => {
+    this.brush.visible = false;
+  };
+
+  private paintAt(e: PointerEvent, force: boolean): void {
+    const now = performance.now();
+    if (!force && now - this.lastPaint < 90) return;
+    const p = this.pickGround(e.clientX, e.clientY);
+    if (!p) return;
+    this.lastPaint = now;
+    this.events.onPaint?.(p.x, p.y);
+  }
+
+  /** Marker over the selected ant; camera trails it when following. */
+  private updateFollow(): void {
+    const a = this.selected;
+    const f = this.frame;
+    if (a === null || !f || a >= this.antCount || !f.antAlive[a]) {
+      this.marker.visible = false;
+      return;
+    }
+    const x = this.shown.x[a], y = this.shown.y[a], h = this.shown.h[a];
+    const g = this.heightAt(x, y);
+    this.marker.visible = true;
+    this.marker.position.set(x, g + 1.3 + Math.sin(performance.now() / 300) * 0.12, y);
+    if (this.follow) {
+      // Low chase camera behind the ant, like a close-up nature shot.
+      const behind = new THREE.Vector3(x - Math.cos(h) * 3.2, g + 1.6, y - Math.sin(h) * 3.2);
+      this.camera.position.lerp(behind, 0.06);
+      this.controls.target.lerp(new THREE.Vector3(x, g + 0.3, y), 0.15);
+    }
+  }
+
   dispose(): void {
+    this.canvas.removeEventListener('pointerdown', this.onDown);
+    this.canvas.removeEventListener('pointermove', this.onMove);
+    this.canvas.removeEventListener('pointerup', this.onUp);
+    this.canvas.removeEventListener('pointerleave', this.onLeave);
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.controls.dispose();
