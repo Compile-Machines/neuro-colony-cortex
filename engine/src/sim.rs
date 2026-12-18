@@ -84,7 +84,7 @@ impl Simulation {
                         "neural network (untrained, random weights)",
                     ),
                 };
-                Box::new(NeuralController { brain, label: label.into() })
+                Box::new(NeuralController::new(brain, label))
             }
         };
         Self::with_controller(setup, controller)
@@ -116,18 +116,28 @@ impl Simulation {
     }
 
     pub fn step(&mut self) {
+        // Take the controller out for the tick so it can be borrowed alongside the world.
+        let mut c = std::mem::replace(&mut self.controller, Box::new(RandomController));
+        self.step_with(c.as_mut());
+        self.controller = c;
+    }
+
+    /// One tick driven by `ctrl` instead of this simulation's own controller.
+    pub fn step_with(&mut self, ctrl: &mut dyn Controller) {
         build_occupancy(&self.world, &self.ants, &mut self.occupancy);
-        if let Some(p) = self.controller.colony_params() {
+        if let Some(p) = ctrl.colony_params() {
             self.colony.update_links(&self.world, &self.ants);
             self.colony.step(&mut self.ants, &p);
         }
         sense_all(&self.world, &mut self.ants, &self.occupancy);
-        self.controller.compute(&mut self.ants, &mut self.rng);
+        ctrl.compute(&mut self.ants, &mut self.rng);
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
+        ctrl.learn(&self.ants);
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
         if !self.pheromones_enabled {
             self.world.pheromone.fill(0.0);
         }
+        self.regrow_food();
         step_scent(&mut self.world, &self.scent_params);
         step_pheromone(&mut self.world, &self.pheromone_params);
         let ws = step_water(&mut self.world, &self.water_params);
@@ -137,6 +147,37 @@ impl Simulation {
         self.last_sourced = ws.sourced;
         self.last_drained = ws.drained;
         self.tick += 1;
+    }
+
+    /// Food grows back around its patches, never past a patch's starting amount.
+    fn regrow_food(&mut self) {
+        let w = &mut self.world;
+        if w.food_regrow <= 0.0 || w.food_patches.is_empty() {
+            return;
+        }
+        w.food_regrow_acc += w.food_regrow;
+        while w.food_regrow_acc >= 1.0 {
+            w.food_regrow_acc -= 1.0;
+            let p = w.food_patches[self.rng.int(w.food_patches.len())];
+            let r = (p.spread * 3.0).ceil() as i32;
+            let (cx, cy) = (p.x as i32, p.y as i32);
+            let mut have = 0u32;
+            for y in (cy - r).max(0)..=(cy + r).min(w.height as i32 - 1) {
+                for x in (cx - r).max(0)..=(cx + r).min(w.width as i32 - 1) {
+                    have += u32::from(w.food[y as usize * w.width + x as usize]);
+                }
+            }
+            if have >= p.capacity {
+                continue;
+            }
+            let x = p.x + self.rng.normal() as f32 * p.spread;
+            let y = p.y + self.rng.normal() as f32 * p.spread;
+            if let Some(c) = w.cell_at(x, y) {
+                if w.wall[c] == 0 && w.nest[c] == 0 && w.water[c] <= crate::constants::WADE_DEPTH && w.food[c] < crate::constants::MAX_FOOD_PER_CELL {
+                    w.food[c] += 1;
+                }
+            }
+        }
     }
 
     pub fn run(&mut self, ticks: u32) {

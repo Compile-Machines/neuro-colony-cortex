@@ -52,9 +52,9 @@ export function Inspector({ frame, ant, info, onClear }: { frame: LiveFrame | nu
       {info.inputNames.map((n, k) => (
         <Bar key={n} label={n} value={frame.antInputs[ant * nI + k]} signed={k === 4 || k === 5 || k === 7} color="#4fa3ff" />
       ))}
-      <h3 className="text-xs font-semibold text-lab-muted uppercase">Memory (hidden)</h3>
+      <h3 className="text-xs font-semibold text-lab-muted uppercase">Memory (left and right halves)</h3>
       {Array.from({ length: nH }, (_, k) => (
-        <Bar key={k} label={`hidden ${k + 1}`} value={frame.antHidden[ant * nH + k]} signed color="#c58bff" />
+        <Bar key={k} label={k < nH / 2 ? `left ${k + 1}` : `right ${k + 1 - nH / 2}`} value={frame.antHidden[ant * nH + k]} signed color="#c58bff" />
       ))}
       <h3 className="text-xs font-semibold text-lab-muted uppercase">Actions (outputs)</h3>
       {info.outputNames.map((n, k) => (

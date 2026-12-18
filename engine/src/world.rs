@@ -40,10 +40,23 @@ pub struct World {
     pub water_drain: Vec<u8>,
     /// Bumped whenever walls change (sandbox edits), so views know to redraw them.
     pub static_version: u32,
+    /// Where food grows back, and how fast (units per tick, fractional).
+    pub food_patches: Vec<FoodPatch>,
+    pub food_regrow: f32,
+    pub food_regrow_acc: f32,
     // Scratch buffers reused every tick.
     pub scratch_water: Vec<f32>,
     pub scratch_flux: Vec<f32>,
     pub scratch_field: Vec<f32>,
+}
+
+/// A place food grows. `capacity` is how much food it holds when full.
+#[derive(Clone, Copy, Debug)]
+pub struct FoodPatch {
+    pub x: f32,
+    pub y: f32,
+    pub spread: f32,
+    pub capacity: u32,
 }
 
 impl World {
@@ -67,6 +80,9 @@ impl World {
             water_source_rate: 0.0,
             water_drain: vec![0; size],
             static_version: 0,
+            food_patches: Vec::new(),
+            food_regrow: 0.0,
+            food_regrow_acc: 0.0,
             scratch_water: vec![0.0; size],
             scratch_flux: vec![0.0; size * 4],
             scratch_field: vec![0.0; size],

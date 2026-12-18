@@ -18,8 +18,11 @@
 //! steering has to come from what the ant senses (or from neural noise).
 
 use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS};
-use crate::constants::NEURAL_NOISE;
+use std::sync::OnceLock;
+
+use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
 use crate::controller::Controller;
+use crate::learning::OnlineLearner;
 use crate::rng::Rng;
 
 /// Hidden neurons per side.
@@ -38,14 +41,14 @@ const G_B_OUT: usize = G_W_OUT + N_OUTPUTS * HALF;
 pub const COLONY: usize = G_B_OUT + N_OUTPUTS - 1;
 pub const GENOME_LEN: usize = COLONY + 4;
 
-// Expanded (full, both halves) weight layout used by the forward pass.
-const W_IN: usize = 0;
-const W_REC: usize = W_IN + N_HIDDEN * N_INPUTS;
-const B_H: usize = W_REC + N_HIDDEN * N_HIDDEN;
-const TAU: usize = B_H + N_HIDDEN;
-const W_OUT: usize = TAU + N_HIDDEN;
-const B_OUT: usize = W_OUT + N_OUTPUTS * N_HIDDEN;
-const EXPANDED_LEN: usize = B_OUT + N_OUTPUTS;
+// Expanded (full, both halves) weight layout used by the forward pass and by learning.
+pub const W_IN: usize = 0;
+pub const W_REC: usize = W_IN + N_HIDDEN * N_INPUTS;
+pub const B_H: usize = W_REC + N_HIDDEN * N_HIDDEN;
+pub const TAU: usize = B_H + N_HIDDEN;
+pub const W_OUT: usize = TAU + N_HIDDEN;
+pub const B_OUT: usize = W_OUT + N_OUTPUTS * N_HIDDEN;
+pub const EXPANDED_LEN: usize = B_OUT + N_OUTPUTS;
 
 /// Mirror image of each input: (index it swaps with, sign). Pheromone left <-> right,
 /// and the nest's side direction changes sign; everything else is the same on both sides.
@@ -59,53 +62,84 @@ fn mirror_hidden(k: usize) -> usize {
     if k < HALF { k + HALF } else { k - HALF }
 }
 
+/// No gene: this expanded weight is fixed at zero (the turn bias).
+const NONE: usize = usize::MAX;
+
+/// For every expanded weight: which gene it comes from and with what sign.
+/// The left half reads its genes directly; the right half is their mirror image.
+pub fn ties() -> &'static [(usize, f32)] {
+    static T: OnceLock<Vec<(usize, f32)>> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = vec![(NONE, 0.0f32); EXPANDED_LEN];
+        for j in 0..HALF {
+            let r = j + HALF;
+            for k in 0..N_INPUTS {
+                let gene = G_W_IN + j * N_INPUTS + k;
+                t[W_IN + j * N_INPUTS + k] = (gene, 1.0);
+                let (mk, sign) = MIRROR_IN[k];
+                t[W_IN + r * N_INPUTS + mk] = (gene, sign);
+            }
+            for k in 0..N_HIDDEN {
+                let gene = G_W_REC + j * N_HIDDEN + k;
+                t[W_REC + j * N_HIDDEN + k] = (gene, 1.0);
+                t[W_REC + r * N_HIDDEN + mirror_hidden(k)] = (gene, 1.0);
+            }
+            t[B_H + j] = (G_B_H + j, 1.0);
+            t[B_H + r] = (G_B_H + j, 1.0);
+            t[TAU + j] = (G_TAU + j, 1.0);
+            t[TAU + r] = (G_TAU + j, 1.0);
+            for o in 0..N_OUTPUTS {
+                let gene = G_W_OUT + o * HALF + j;
+                t[W_OUT + o * N_HIDDEN + j] = (gene, 1.0);
+                // Turn reads left minus right; every other action reads both sides alike.
+                t[W_OUT + o * N_HIDDEN + r] = (gene, if o == TURN { -1.0 } else { 1.0 });
+            }
+        }
+        for o in 1..N_OUTPUTS {
+            t[B_OUT + o] = (G_B_OUT + o - 1, 1.0);
+        }
+        t
+    })
+}
+
 /// Builds the full two-sided network from a left-half genome.
-fn expand(g: &[f32]) -> Vec<f32> {
-    let mut e = vec![0.0f32; EXPANDED_LEN];
-    for j in 0..HALF {
-        let r = j + HALF;
-        for k in 0..N_INPUTS {
-            let w = g[G_W_IN + j * N_INPUTS + k];
-            e[W_IN + j * N_INPUTS + k] = w;
-            let (mk, sign) = MIRROR_IN[k];
-            e[W_IN + r * N_INPUTS + mk] = w * sign;
-        }
-        for k in 0..N_HIDDEN {
-            let w = g[G_W_REC + j * N_HIDDEN + k];
-            e[W_REC + j * N_HIDDEN + k] = w;
-            e[W_REC + r * N_HIDDEN + mirror_hidden(k)] = w;
-        }
-        e[B_H + j] = g[G_B_H + j];
-        e[B_H + r] = g[G_B_H + j];
-        e[TAU + j] = g[G_TAU + j];
-        e[TAU + r] = g[G_TAU + j];
-        for o in 0..N_OUTPUTS {
-            let w = g[G_W_OUT + o * HALF + j];
-            e[W_OUT + o * N_HIDDEN + j] = w;
-            // Turn reads left minus right; every other action reads both sides alike.
-            e[W_OUT + o * N_HIDDEN + r] = if o == TURN { -w } else { w };
+fn expand(g: &[f32], e: &mut [f32]) {
+    for (w, &(gene, sign)) in e.iter_mut().zip(ties()) {
+        *w = if gene == NONE { 0.0 } else { g[gene] * sign };
+    }
+}
+
+/// Chain rule through the mirror: a gradient on the full network, summed onto the genes.
+pub fn fold(expanded_grad: &[f32], genome_grad: &mut [f32]) {
+    for (&d, &(gene, sign)) in expanded_grad.iter().zip(ties()) {
+        if gene != NONE {
+            genome_grad[gene] += d * sign;
         }
     }
-    for o in 1..N_OUTPUTS {
-        e[B_OUT + o] = g[G_B_OUT + o - 1];
-    }
-    e
+}
+
+/// Genes that learning may change (everything except the colony-neuron settings).
+pub const LEARNABLE: usize = COLONY;
+
+#[inline]
+pub fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + libm::expf(-x))
 }
 
 #[inline]
-fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + libm::expf(-x))
+pub fn tau_of(gene_value: f32) -> f32 {
+    0.1 + 0.9 * sigmoid(gene_value)
 }
 
 #[derive(Clone, Debug)]
 pub struct Brain {
-    pub genome: Vec<f32>,
+    genome: Vec<f32>,
     /// Both halves, built from the genome.
     weights: Vec<f32>,
 }
 
 impl Brain {
-    /// Untrained brain: random weights scaled by fan-in (Xavier-style).
+    /// Untrained brain: small random weights scaled by fan-in.
     pub fn random(rng: &mut Rng) -> Self {
         let mut g = vec![0.0f32; GENOME_LEN];
         let mut fill = |from: usize, to: usize, scale: f32, rng: &mut Rng| {
@@ -114,7 +148,7 @@ impl Brain {
             }
         };
         // Small random start: neurons sit in their responsive range instead of saturating, so
-        // senses and spontaneous activity both move behaviour. Evolution can grow any weight.
+        // senses and spontaneous activity both move behaviour. Learning can grow any weight.
         fill(G_W_IN, G_W_REC, 1.0 / (N_INPUTS as f32).sqrt(), rng);
         fill(G_W_REC, G_B_H, 0.8 / (N_HIDDEN as f32).sqrt(), rng);
         fill(G_B_H, G_TAU, 0.1, rng);
@@ -122,22 +156,46 @@ impl Brain {
         fill(G_W_OUT, G_B_OUT, 1.0 / (N_HIDDEN as f32).sqrt(), rng);
         fill(G_B_OUT, COLONY, 0.3, rng);
         // Colony-neuron genes start neutral (mid-range); evolution moves them.
-        let weights = expand(&g);
-        Self { genome: g, weights }
+        Self::from_genome(g).expect("finite")
     }
 
     pub fn from_genome(genome: Vec<f32>) -> Option<Self> {
-        (genome.len() == GENOME_LEN && genome.iter().all(|v| v.is_finite()))
-            .then(|| Self { weights: expand(&genome), genome })
+        if genome.len() != GENOME_LEN || !genome.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let mut weights = vec![0.0; EXPANDED_LEN];
+        expand(&genome, &mut weights);
+        Some(Self { genome, weights })
+    }
+
+    pub fn genome(&self) -> &[f32] {
+        &self.genome
+    }
+
+    /// The full two-sided weights (read-only; change the genome instead).
+    pub fn weights(&self) -> &[f32] {
+        &self.weights
+    }
+
+    /// Change genes in place (learning), then rebuild both halves.
+    pub fn update_genome(&mut self, f: impl FnOnce(&mut [f32])) {
+        f(&mut self.genome);
+        for v in &mut self.genome {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
+        }
+        expand(&self.genome, &mut self.weights);
     }
 
     /// One noise-free step for one ant. Updates `hidden` in place and writes `out`.
     pub fn forward(&self, x: &[f32], hidden: &mut [f32], out: &mut [f32]) {
-        self.forward_noisy(x, hidden, out, &[0.0; N_HIDDEN]);
+        self.forward_noisy(x, hidden, out, &[0.0; N_HIDDEN], &[0.0; N_OUTPUTS]);
     }
 
-    /// One step with `noise[j]` added to memory neuron j's input (spontaneous activity).
-    pub fn forward_noisy(&self, x: &[f32], hidden: &mut [f32], out: &mut [f32], noise: &[f32]) {
+    /// One step with spontaneous activity: `noise[j]` is added to memory neuron j's input and
+    /// `motor[o]` to action o's input. This noise is also what reinforcement learning explores with.
+    pub fn forward_noisy(&self, x: &[f32], hidden: &mut [f32], out: &mut [f32], noise: &[f32], motor: &[f32]) {
         let g = &self.weights;
         let mut next = [0.0f32; N_HIDDEN];
         for (j, n) in next.iter_mut().enumerate() {
@@ -150,18 +208,18 @@ impl Brain {
             for k in 0..N_HIDDEN {
                 z += wr[k] * hidden[k];
             }
-            let tau = 0.1 + 0.9 * sigmoid(g[TAU + j]);
+            let tau = tau_of(g[TAU + j]);
             *n = (1.0 - tau) * hidden[j] + tau * libm::tanhf(z);
         }
         hidden.copy_from_slice(&next);
         for (o, v) in out.iter_mut().enumerate() {
-            let mut z = g[B_OUT + o];
+            let mut z = g[B_OUT + o] + motor[o];
             let wo = &g[W_OUT + o * N_HIDDEN..W_OUT + (o + 1) * N_HIDDEN];
             for k in 0..N_HIDDEN {
                 z += wo[k] * hidden[k];
             }
             // turn is -1..1, every other output 0..1
-            *v = if o == 0 { libm::tanhf(z) } else { sigmoid(z) };
+            *v = if o == TURN { libm::tanhf(z) } else { sigmoid(z) };
         }
     }
 
@@ -189,10 +247,24 @@ pub struct ColonyParams {
     pub threshold: f32,
 }
 
-/// Runs the shared brain for every living ant.
+/// Uniform noise with the given standard deviation (cheaper than Gaussian, same role here).
+#[inline]
+pub fn noise(rng: &mut Rng, sd: f32) -> f32 {
+    (rng.next_f32() * 2.0 - 1.0) * sd * 1.732_050_8
+}
+
+/// Runs the shared brain for every living ant; optionally learns while it runs.
 pub struct NeuralController {
     pub brain: Brain,
     pub label: String,
+    /// Reinforcement learning during life. None = weights stay fixed.
+    pub learner: Option<OnlineLearner>,
+}
+
+impl NeuralController {
+    pub fn new(brain: Brain, label: impl Into<String>) -> Self {
+        Self { brain, label: label.into(), learner: None }
+    }
 }
 
 impl Controller for NeuralController {
@@ -201,24 +273,45 @@ impl Controller for NeuralController {
     }
 
     fn compute(&mut self, ants: &mut Ants, rng: &mut Rng) {
-        // Uniform noise with standard deviation NEURAL_NOISE (cheaper than Gaussian, same effect here).
-        let amp = NEURAL_NOISE * 3f32.sqrt();
-        let mut noise = [0.0f32; N_HIDDEN];
+        let mut xi = [0.0f32; N_HIDDEN];
+        let mut zeta = [0.0f32; N_OUTPUTS];
+        let mut h_prev = [0.0f32; N_HIDDEN];
         for a in 0..ants.count {
             if ants.alive[a] == 0 {
                 continue;
             }
-            for v in &mut noise {
-                *v = (rng.next_f32() * 2.0 - 1.0) * amp;
+            for v in &mut xi {
+                *v = noise(rng, NEURAL_NOISE);
+            }
+            for v in &mut zeta {
+                *v = noise(rng, MOTOR_NOISE);
             }
             let x = &ants.inputs[a * N_INPUTS..(a + 1) * N_INPUTS];
             let h = &mut ants.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
+            h_prev.copy_from_slice(h);
             let o = &mut ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS];
-            self.brain.forward_noisy(x, h, o, &noise);
+            self.brain.forward_noisy(x, h, o, &xi, &zeta);
+            if let Some(l) = &mut self.learner {
+                l.observe(a, x, &h_prev, h, &xi, &zeta);
+            }
+        }
+    }
+
+    fn learn(&mut self, ants: &Ants) {
+        if let Some(l) = &mut self.learner {
+            l.apply(ants, &mut self.brain);
         }
     }
 
     fn colony_params(&self) -> Option<ColonyParams> {
         Some(self.brain.colony_params())
+    }
+
+    fn brain(&self) -> Option<&Brain> {
+        Some(&self.brain)
+    }
+
+    fn as_neural(&mut self) -> Option<&mut NeuralController> {
+        Some(self)
     }
 }

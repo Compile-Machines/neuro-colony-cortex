@@ -2,7 +2,7 @@
 //! the ant neural network; the simulation does not care which one it runs.
 
 use crate::ants::{Ants, N_OUTPUTS, out};
-use crate::brain::ColonyParams;
+use crate::brain::{Brain, ColonyParams, NeuralController};
 use crate::rng::Rng;
 
 pub trait Controller {
@@ -10,6 +10,15 @@ pub trait Controller {
     fn compute(&mut self, ants: &mut Ants, rng: &mut Rng);
     /// Colony-neuron settings; None means this controller has no colony brain.
     fn colony_params(&self) -> Option<ColonyParams> {
+        None
+    }
+    /// Called after ants act, with this tick's events in `ants.events` (learning hook).
+    fn learn(&mut self, _ants: &Ants) {}
+    /// The neural network this controller runs, if any.
+    fn brain(&self) -> Option<&Brain> {
+        None
+    }
+    fn as_neural(&mut self) -> Option<&mut NeuralController> {
         None
     }
 }

@@ -54,6 +54,22 @@ pub struct Ants {
     pub hidden: Vec<f32>,
     /// Colony signal fed back to each ant (set by the colony brain each tick).
     pub colony_signal: Vec<f32>,
+    /// What happened to each ant this tick (bit flags from `event`): what rewards are computed from.
+    pub events: Vec<u8>,
+}
+
+/// Things an ant can run into or do in one tick. Lessons attach rewards to these.
+pub mod event {
+    pub const FOOD_PICKED: u8 = 1;
+    pub const FOOD_DELIVERED: u8 = 2;
+    pub const MATERIAL_PICKED: u8 = 4;
+    pub const MATERIAL_DROPPED: u8 = 8;
+    pub const MATERIAL_PUSHED: u8 = 16;
+    pub const BLOCKED: u8 = 32;
+    pub const IN_WATER: u8 = 64;
+    pub const COUNT: usize = 7;
+    pub const NAMES: [&str; COUNT] =
+        ["foodPicked", "foodDelivered", "materialPicked", "materialDropped", "materialPushed", "blocked", "inWater"];
 }
 
 /// Hidden neurons per ant brain.
@@ -67,6 +83,8 @@ pub struct Metrics {
     pub material_dropped: u32,
     pub material_pushed: u32,
     pub blocked_moves: u32,
+    /// Ant-ticks spent standing in water.
+    pub wading: u32,
     pub water_sourced: f64,
     pub water_drained: f64,
     pub water_evaporated: f64,
@@ -86,6 +104,7 @@ impl Ants {
             outputs: vec![0.0; count * N_OUTPUTS],
             hidden: vec![0.0; count * N_HIDDEN],
             colony_signal: vec![0.0; count],
+            events: vec![0; count],
         }
     }
 
@@ -198,9 +217,11 @@ pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
 /// Ants are processed in index order, so results are deterministic.
 pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
     for a in 0..ants.count {
+        ants.events[a] = 0;
         if ants.alive[a] == 0 {
             continue;
         }
+        let mut ev = 0u8;
         let o = &ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS];
         let (turn, speed) = (o[out::TURN].clamp(-1.0, 1.0), o[out::SPEED].clamp(0.0, 1.0));
         let (ph, pick, drop, push) = (o[out::PHEROMONE], o[out::PICK_UP], o[out::DROP], o[out::PUSH]);
@@ -223,6 +244,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                 if holding == carry::FOOD {
                     if w.nest[here] != 0 {
                         m.food_delivered += 1;
+                        ev |= event::FOOD_DELIVERED;
                         ants.carrying[a] = carry::NONE;
                     } else if w.food[here] < MAX_FOOD_PER_CELL {
                         w.food[here] += 1;
@@ -241,6 +263,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                             w.material_count[c] = n + 1;
                             ants.carrying[a] = carry::NONE;
                             m.material_dropped += 1;
+                            ev |= event::MATERIAL_DROPPED;
                             built = true;
                             break;
                         }
@@ -253,6 +276,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                     w.food[c] -= 1;
                     ants.carrying[a] = carry::FOOD;
                     m.food_picked_up += 1;
+                    ev |= event::FOOD_PICKED;
                     break;
                 }
                 if w.material_count[c] != 0 {
@@ -262,6 +286,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                         w.material_type[c] = material::NONE;
                     }
                     m.material_picked_up += 1;
+                    ev |= event::MATERIAL_PICKED;
                     built = true;
                     break;
                 }
@@ -280,6 +305,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                             w.material_type[src] = material::NONE;
                         }
                         m.material_pushed += 1;
+                        ev |= event::MATERIAL_PUSHED;
                         built = true;
                     }
                 }
@@ -300,6 +326,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                 // Body contact (physics, not a decision): the body slides along the obstacle and
                 // lines up with it, the way a real ant is deflected, instead of pushing in place.
                 m.blocked_moves += 1;
+                ev |= event::BLOCKED;
                 let slide_x = dx.abs() >= 1e-4 && passable(x + dx, y);
                 let slide_y = dy.abs() >= 1e-4 && passable(x, y + dy);
                 if slide_x && (!slide_y || dx.abs() >= dy.abs()) {
@@ -322,6 +349,14 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                 }
             }
         }
+
+        if let Some(c) = w.cell_at(ants.x[a], ants.y[a]) {
+            if w.water[c] > 0.05 {
+                ev |= event::IN_WATER;
+                m.wading += 1;
+            }
+        }
+        ants.events[a] = ev;
 
         let now = ants.carrying[a];
         ants.job[a] = if now == carry::FOOD {

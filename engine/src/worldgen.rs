@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::constants::{MAX_FOOD_PER_CELL, material};
 use crate::rng::Rng;
-use crate::world::{NestSite, World};
+use crate::world::{FoodPatch, NestSite, World};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +30,10 @@ pub struct FoodConfig {
     pub per_cluster: u32,
     pub spread: f64,
     pub min_nest_distance: f64,
+    /// New food units per simulated minute, appearing around the food patches (0 = never).
+    /// A patch never grows back past its starting amount.
+    #[serde(default)]
+    pub regrow_per_minute: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,7 +80,7 @@ impl WorldConfig {
             height: 96,
             terrain: Terrain { roughness: 0.25, slope: 0.0 },
             nest: NestConfig { x: 0.3, y: 0.5, radius: 3 },
-            food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0 },
+            food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0, regrow_per_minute: 30.0 },
             twigs: 60,
             pebbles: 60,
             walls: 6,
@@ -94,7 +98,7 @@ impl WorldConfig {
             height: 96,
             terrain: Terrain { roughness: 0.2, slope: 4.0 },
             nest: NestConfig { x: 0.22, y: 0.5, radius: 3 },
-            food: FoodConfig { clusters: 3, per_cluster: 30, spread: 3.0, min_nest_distance: 16.0 },
+            food: FoodConfig { clusters: 3, per_cluster: 30, spread: 3.0, min_nest_distance: 16.0, regrow_per_minute: 15.0 },
             twigs: 220,
             pebbles: 220,
             walls: 0,
@@ -240,6 +244,7 @@ pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
     let blocked = |world: &World, i: usize| channel[i] != 0 || pond[i] != 0 || world.wall[i] != 0 || world.nest[i] != 0;
 
     // Food clusters, away from the nest.
+    world.food_regrow = (cfg.food.regrow_per_minute / (60.0 * f64::from(crate::constants::TICKS_PER_SECOND))) as f32;
     for _ in 0..cfg.food.clusters {
         let (mut cx, mut cy) = (0.0, 0.0);
         for _ in 0..50 {
@@ -250,6 +255,7 @@ pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
                 break;
             }
         }
+        world.food_patches.push(FoodPatch { x: cx as f32, y: cy as f32, spread: cfg.food.spread as f32, capacity: cfg.food.per_cluster });
         for _ in 0..cfg.food.per_cluster {
             let x = libm::floor(cx + rng.normal() * cfg.food.spread);
             let y = libm::floor(cy + rng.normal() * cfg.food.spread);

@@ -1,0 +1,284 @@
+//! Evolution (neuroevolution, from scratch): a population of shared colony brains.
+//!
+//! Each generation every individual (one genome = the brain all ants of a colony share)
+//! runs in the same few seeded headless worlds and is scored by the lesson's rewards.
+//! Then: elitism (best few copied unchanged), tournament selection, uniform crossover,
+//! Gaussian mutation, and an adaptive mutation size (grows when progress stalls, shrinks
+//! while it improves).
+//!
+//! Determinism: evaluation is a pure function of (genome, config, world seed), and every
+//! random choice of the algorithm comes from one seeded Rng here. So the same seed and
+//! settings give the same result whether 1 or 16 workers do the evaluations.
+//!
+//! Optional learning during life: ants also learn by reinforcement while they are being
+//! evaluated (Baldwinian: the genome is unchanged, only how well it learns counts), or,
+//! with `lamarckian`, what they learned is written back into the genome.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ants::Metrics;
+use crate::brain::{Brain, GENOME_LEN, NeuralController};
+use crate::learning::{OnlineLearner, Rewards, RlParams};
+use crate::rng::{Rng, derive_seed};
+use crate::sim::{ControllerKind, SimSetup, Simulation};
+use crate::worldgen::WorldConfig;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EvolveConfig {
+    pub seed: u32,
+    pub world: WorldConfig,
+    pub rewards: Rewards,
+    pub population: usize,
+    pub elite: usize,
+    pub tournament: usize,
+    pub worlds_per_eval: u32,
+    pub ticks: u32,
+    pub ant_count: usize,
+    pub mutation: f32,
+    pub crossover: f32,
+    pub learn_in_life: bool,
+    pub lamarckian: bool,
+    pub rl: RlParams,
+}
+
+impl Default for EvolveConfig {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            world: WorldConfig::foraging(),
+            rewards: Rewards::foraging(),
+            population: 32,
+            elite: 2,
+            tournament: 3,
+            worlds_per_eval: 2,
+            ticks: 1500,
+            ant_count: 100,
+            mutation: 0.05,
+            crossover: 0.5,
+            learn_in_life: false,
+            lamarckian: false,
+            rl: RlParams::default(),
+        }
+    }
+}
+
+/// Result of one colony life.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvalResult {
+    /// Lesson score per 100 ants (sum of rewards over the whole life).
+    pub fitness: f64,
+    pub food_delivered: u32,
+    pub food_picked_up: u32,
+    pub material_picked_up: u32,
+    pub blocked_moves: u32,
+    /// Genome after learning during life (only when learning was on).
+    #[serde(skip)]
+    pub learned: Option<Vec<f32>>,
+}
+
+/// Lesson score from what happened: the same reward numbers as learning during life.
+pub fn score(m: &Metrics, r: &Rewards, ants: usize) -> f64 {
+    let s = f64::from(m.food_picked_up) * f64::from(r.food_picked)
+        + f64::from(m.food_delivered) * f64::from(r.food_delivered)
+        + f64::from(m.material_picked_up) * f64::from(r.material_picked)
+        + f64::from(m.material_dropped) * f64::from(r.material_dropped)
+        + f64::from(m.material_pushed) * f64::from(r.material_pushed)
+        + f64::from(m.blocked_moves) * f64::from(r.blocked)
+        + f64::from(m.wading) * f64::from(r.in_water);
+    s * 100.0 / ants.max(1) as f64
+}
+
+/// Run one colony with this brain in one seeded world. Pure: same inputs, same result.
+pub fn evaluate(cfg: &EvolveConfig, genome: &[f32], world_seed: u32) -> EvalResult {
+    let setup = SimSetup {
+        world: cfg.world.clone(),
+        ant_count: cfg.ant_count,
+        seed: world_seed,
+        pheromones_enabled: true,
+        controller: ControllerKind::Neural,
+        genome: Some(genome.to_vec()),
+    };
+    let mut sim = Simulation::new(&setup);
+    let n = sim.ants.count;
+    if cfg.learn_in_life {
+        if let Some(nc) = sim.controller.as_neural() {
+            nc.learner = Some(OnlineLearner::new(n, cfg.rewards, cfg.rl));
+        }
+    }
+    sim.run(cfg.ticks);
+    let m = sim.metrics;
+    let learned = if cfg.learn_in_life { sim.controller.brain().map(|b| b.genome().to_vec()) } else { None };
+    EvalResult {
+        fitness: score(&m, &cfg.rewards, n),
+        food_delivered: m.food_delivered,
+        food_picked_up: m.food_picked_up,
+        material_picked_up: m.material_picked_up,
+        blocked_moves: m.blocked_moves,
+        learned,
+    }
+}
+
+/// Seeds used for training worlds in generation `gen`.
+pub fn train_seed(seed: u32, generation: u32, w: u32) -> u32 {
+    derive_seed(seed, &[10, generation, w])
+}
+
+/// Seeds never used in training: for checking that a skill generalises.
+pub fn validation_seed(seed: u32, k: u32) -> u32 {
+    derive_seed(seed, &[99, k])
+}
+
+/// Mean score over `k` unseen worlds.
+pub fn validate(cfg: &EvolveConfig, genome: &[f32], k: u32) -> f64 {
+    (0..k).map(|i| evaluate(cfg, genome, validation_seed(cfg.seed, i)).fitness).sum::<f64>() / f64::from(k.max(1))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenReport {
+    pub generation: u32,
+    pub best: f64,
+    pub mean: f64,
+    pub worst: f64,
+    pub mutation: f32,
+    pub best_ever: f64,
+}
+
+pub struct Evolution {
+    pub cfg: EvolveConfig,
+    pub population: Vec<Vec<f32>>,
+    pub generation: u32,
+    pub mutation: f32,
+    rng: Rng,
+    pub best: Vec<f32>,
+    pub best_fitness: f64,
+    stall: u32,
+    pub history: Vec<GenReport>,
+}
+
+impl Evolution {
+    /// Start from `base` (e.g. a pretrained brain): individual 0 is `base` itself, the rest
+    /// are mutated copies. Without a base, every individual is a fresh random brain.
+    pub fn new(cfg: EvolveConfig, base: Option<Vec<f32>>) -> Self {
+        let mut rng = Rng::new(derive_seed(cfg.seed, &[30]));
+        let p = cfg.population.max(2);
+        let population: Vec<Vec<f32>> = match &base {
+            Some(b) if b.len() == GENOME_LEN => (0..p)
+                .map(|i| {
+                    let mut g = b.clone();
+                    if i > 0 {
+                        mutate(&mut g, cfg.mutation, &mut rng);
+                    }
+                    g
+                })
+                .collect(),
+            _ => (0..p).map(|_| Brain::random(&mut rng).genome().to_vec()).collect(),
+        };
+        let best = population[0].clone();
+        let mutation = cfg.mutation;
+        Self { cfg, population, generation: 0, mutation, rng, best, best_fitness: f64::NEG_INFINITY, stall: 0, history: Vec::new() }
+    }
+
+    /// The evaluations this generation needs: (individual, world seed).
+    pub fn tasks(&self) -> Vec<(usize, u32)> {
+        let mut t = Vec::new();
+        for i in 0..self.population.len() {
+            for w in 0..self.cfg.worlds_per_eval.max(1) {
+                t.push((i, train_seed(self.cfg.seed, self.generation, w)));
+            }
+        }
+        t
+    }
+
+    /// Run this generation's evaluations here (single-threaded; workers do the same in parallel).
+    pub fn evaluate_all(&self) -> Vec<EvalResult> {
+        self.tasks().iter().map(|&(i, s)| evaluate(&self.cfg, &self.population[i], s)).collect()
+    }
+
+    /// Breed the next generation from `results`, in the order of `tasks()`.
+    pub fn advance(&mut self, results: &[EvalResult]) -> GenReport {
+        let p = self.population.len();
+        let wpe = self.cfg.worlds_per_eval.max(1) as usize;
+        let mut fit = vec![0.0f64; p];
+        for (k, r) in results.iter().enumerate().take(p * wpe) {
+            fit[k / wpe] += r.fitness / wpe as f64;
+        }
+        if self.cfg.lamarckian {
+            // Keep what was learned during life (from the first world of each individual).
+            for i in 0..p {
+                if let Some(g) = results.get(i * wpe).and_then(|r| r.learned.clone()) {
+                    self.population[i] = g;
+                }
+            }
+        }
+        let mut order: Vec<usize> = (0..p).collect();
+        order.sort_by(|&a, &b| fit[b].total_cmp(&fit[a]).then(a.cmp(&b)));
+        let best_i = order[0];
+        let (best, mean, worst) = (fit[best_i], fit.iter().sum::<f64>() / p as f64, fit[order[p - 1]]);
+        if best > self.best_fitness * 1.01 + 1e-9 || self.best_fitness == f64::NEG_INFINITY {
+            self.stall = 0;
+            self.mutation = (self.mutation * 0.95).max(0.005);
+        } else {
+            self.stall += 1;
+            if self.stall >= 3 {
+                self.mutation = (self.mutation * 1.25).min(0.3);
+            }
+        }
+        if best > self.best_fitness {
+            self.best_fitness = best;
+            self.best = self.population[best_i].clone();
+        }
+
+        let mut next: Vec<Vec<f32>> = order.iter().take(self.cfg.elite.min(p)).map(|&i| self.population[i].clone()).collect();
+        while next.len() < p {
+            let a = self.tournament(&fit);
+            let b = self.tournament(&fit);
+            let mut child = self.population[a].clone();
+            if self.rng.next_f32() < self.cfg.crossover {
+                for (c, &g) in child.iter_mut().zip(&self.population[b]) {
+                    if self.rng.next_f32() < 0.5 {
+                        *c = g;
+                    }
+                }
+            }
+            mutate(&mut child, self.mutation, &mut self.rng);
+            next.push(child);
+        }
+        self.population = next;
+        let report = GenReport { generation: self.generation, best, mean, worst, mutation: self.mutation, best_ever: self.best_fitness };
+        self.history.push(report.clone());
+        self.generation += 1;
+        report
+    }
+
+    fn tournament(&mut self, fit: &[f64]) -> usize {
+        let mut best = self.rng.int(fit.len());
+        for _ in 1..self.cfg.tournament.max(1) {
+            let c = self.rng.int(fit.len());
+            if fit[c] > fit[best] {
+                best = c;
+            }
+        }
+        best
+    }
+}
+
+/// Gaussian mutation of every gene.
+pub fn mutate(g: &mut [f32], sd: f32, rng: &mut Rng) {
+    for v in g.iter_mut() {
+        *v += rng.normal() as f32 * sd;
+    }
+}
+
+/// Convenience used by tests and comparisons.
+pub fn run_generation(evo: &mut Evolution) -> GenReport {
+    let r = evo.evaluate_all();
+    evo.advance(&r)
+}
+
+/// Make a controller that runs this genome (for the live sandbox).
+pub fn controller_for(genome: &[f32], label: &str) -> Option<NeuralController> {
+    Brain::from_genome(genome.to_vec()).map(|b| NeuralController::new(b, label))
+}
