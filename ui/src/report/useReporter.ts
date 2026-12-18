@@ -42,7 +42,7 @@ const MIN_SPAN = 5 * TICKS_PER_SECOND;
 
 const saved = (() => {
   try {
-    return JSON.parse(localStorage.getItem('reporter') ?? '{}') as { auto?: boolean; every?: number; model?: string };
+    return JSON.parse(localStorage.getItem('reporter') ?? '{}') as { auto?: boolean; every?: number; model?: string; open?: boolean };
   } catch {
     return {};
   }
@@ -64,14 +64,22 @@ export function useReporter(opts: {
   /** Simulated seconds between automatic reports. */
   const [every, setEveryState] = useState(saved.every ?? 60);
   const [model, setModelState] = useState(saved.model ?? '');
+  /** Collapsed by default; automatic reports pause while collapsed (no AI load nobody reads). */
+  const [open, setOpenState] = useState(saved.open ?? false);
   const [ai, setAi] = useState<AiStatus>({ state: 'checking' });
   const [reports, setReports] = useState<Report[]>([]);
   const [busy, setBusy] = useState(false);
 
-  const persist = (p: Partial<typeof saved>) => localStorage.setItem('reporter', JSON.stringify({ auto, every, model, ...p }));
+  const persist = (p: Partial<typeof saved>) => localStorage.setItem('reporter', JSON.stringify({ auto, every, model, open, ...p }));
   const setAuto = (v: boolean) => (setAutoState(v), persist({ auto: v }));
   const setEvery = (v: number) => (setEveryState(v), persist({ every: v }));
   const setModel = (v: string) => (setModelState(v), persist({ model: v }));
+  const setOpen = (v: boolean) => {
+    // Reopening starts a fresh window, so the first report is not about the hidden stretch.
+    if (v && !busyRef.current) base.current = null;
+    setOpenState(v);
+    persist({ open: v });
+  };
 
   const checkAi = useCallback(async () => {
     setAi({ state: 'checking' });
@@ -123,7 +131,7 @@ export function useReporter(opts: {
         busyRef.current = false;
       });
     }
-  }, [tick, opts.frame, snapshot]);
+  }, [tick, opts.frame, snapshot, open]);
 
   const report = useCallback(async (): Promise<string | null> => {
     const { info, context, training } = latest.current;
@@ -178,15 +186,17 @@ export function useReporter(opts: {
 
   // Automatic reports every `every` simulated seconds while the colony runs.
   useEffect(() => {
-    if (!auto || !opts.frame?.running || busyRef.current || !base.current) return;
+    if (!open || !auto || !opts.frame?.running || busyRef.current || !base.current) return;
     if (tick - base.current.tick >= every * TICKS_PER_SECOND) void report();
-  }, [auto, every, tick, opts.frame?.running, report]);
+  }, [open, auto, every, tick, opts.frame?.running, report]);
 
   useEffect(() => () => abort.current?.abort(), []);
 
   return {
     ai,
     checkAi,
+    open,
+    setOpen,
     auto,
     setAuto,
     every,
