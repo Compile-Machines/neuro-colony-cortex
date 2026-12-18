@@ -12,8 +12,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build:engine",
-    "test": "cargo test --release --manifest-path engine/Cargo.toml && vitest run",
-    "test:engine": "cargo test --release --manifest-path engine/Cargo.toml"
+    "test": "cargo test --release --manifest-path ../engine/Cargo.toml && vitest run",
+    "test:engine": "cargo test --release --manifest-path ../engine/Cargo.toml"
   },
   "dependencies": {
     "react": "^19.3.1",

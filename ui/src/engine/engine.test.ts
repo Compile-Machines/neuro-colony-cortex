@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { Engine, Field, type SimSetup } from './engine';
 
 const wasm = readFileSync(fileURLToPath(new URL('./cortex_engine.wasm', import.meta.url)));
-const golden = readFileSync(fileURLToPath(new URL('../../engine/tests/golden_hash.txt', import.meta.url)), 'utf8').trim();
+const golden = readFileSync(fileURLToPath(new URL('../../../engine/tests/golden_hash.txt', import.meta.url)), 'utf8').trim();
 
 async function setup(seed: number, ants = 200): Promise<{ engine: Engine; s: SimSetup }> {
   const engine = await Engine.load(wasm);
