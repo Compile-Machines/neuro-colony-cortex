@@ -5,7 +5,7 @@ import { JOB_COLORS } from '../render/worldRenderer';
 import type { Interaction } from '../render3d/World3D';
 import type { RunRequest, SimSpeed } from '../workers/protocol';
 import { BrainView } from './BrainView';
-import { btn, Panel, Row, Segmented, Toggle } from './controls';
+import { btn, btnLink, btnPrimary, FieldLabel, Listbox, Panel, Row, Segmented, Toggle } from './controls';
 import { Inspector } from './Inspector';
 import { LearningPanel } from './LearningPanel';
 import { Splitter } from './Splitter';
@@ -67,7 +67,7 @@ export function App() {
   /** Panel sizes, all adjustable with the dividers and remembered: left and right panel widths
    *  in pixels, and the share of the centre given to the world view (the brain gets the rest). */
   const [layout, setLayoutState] = useState(() => {
-    const d = { left: 250, right: 330, split: 0.5 };
+    const d = { left: 272, right: 340, split: 0.5 };
     try {
       const v = JSON.parse(localStorage.getItem('layout') ?? '{}');
       return {
@@ -164,95 +164,103 @@ export function App() {
       className="grid h-full grid-rows-[auto_1fr_auto] gap-y-2 p-2"
       style={{ gridTemplateColumns: `${layout.left}px ${DIVIDER}px minmax(0, 1fr) ${DIVIDER}px ${layout.right}px` }}
     >
-      {/* Top: goal and current lesson */}
-      <header className="col-span-full flex flex-wrap items-center gap-4 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">Neuro Colony Cortex</h1>
-          <p className="text-xs text-lab-muted">A simplified model of a colony as one brain. Not an exact ant brain.</p>
+      {/* Top: name and lesson */}
+      <header className="col-span-full flex flex-wrap items-center gap-x-8 gap-y-2 px-2 pt-1">
+        <div className="min-w-0">
+          <h1 className="text-[17px] font-semibold tracking-tight">Neuro Colony Cortex</h1>
+          <p className="text-xs text-muted">A simplified model of a colony as one brain, not an exact ant brain.</p>
         </div>
-        <label className="flex min-w-72 flex-1 flex-col gap-1">
-          <span className="text-xs text-lab-muted">What should this colony learn?</span>
-          <input disabled placeholder="Lesson generator arrives in Stage 6" className="rounded border border-lab-line bg-lab-bg px-2 py-1.5 placeholder:text-lab-muted" />
+        <label className="flex min-w-72 flex-1 items-center gap-3">
+          <span className="shrink-0 text-[13px] text-muted">Lesson</span>
+          <input
+            disabled
+            placeholder="Describe what the colony should learn (lesson generator comes in Stage 6)"
+            className="w-full rounded-md border border-line bg-surface px-3 py-1.5 text-[13px] placeholder:text-muted disabled:cursor-not-allowed"
+          />
         </label>
-        <div className="text-sm">
-          <span className="text-lab-muted">Current lesson: </span>none (sandbox)
-        </div>
+        <p className="text-[13px] text-muted">
+          Current lesson <span className="ml-1 text-ink">none (sandbox)</span>
+        </p>
       </header>
 
       {/* Left: world, sandbox and experiment settings */}
-      <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+      <aside className="min-h-0 overflow-y-auto rounded-lg border border-line bg-surface">
         <Panel title="World">
-          <label className="mb-2 flex flex-col gap-1">
-            <span className="text-lab-muted">Preset</span>
-            <select value={preset} onChange={(e) => setPreset(e.target.value)} className="rounded border border-lab-line bg-lab-bg px-2 py-1.5">
-              {(sim.info?.presets ?? []).map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-          </label>
-          <label className="mb-2 flex flex-col gap-1">
-            <span className="text-lab-muted">Seed</span>
-            <div className="flex gap-1">
-              <input type="number" value={seed} onChange={(e) => setSeed(Math.max(0, Math.floor(Number(e.target.value) || 0)))} className="w-full rounded border border-lab-line bg-lab-bg px-2 py-1.5 font-mono" />
-              <button className={btn} onClick={() => setSeed(Math.floor(Math.random() * 1e6))}>New</button>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <FieldLabel>Preset</FieldLabel>
+              <Listbox label="Preset" value={preset} onChange={setPreset} options={(sim.info?.presets ?? []).map((p) => ({ value: p.id, label: p.label }))} />
             </div>
-          </label>
-          <label className="mb-2 flex flex-col gap-1">
-            <span className="flex justify-between text-lab-muted">Ants <span className="font-mono text-lab-text">{antCount}</span></span>
-            <input type="range" min={MIN_ANTS} max={MAX_ANTS} step={10} value={antCount} onChange={(e) => setAntCount(Number(e.target.value))} className="accent-lab-accent" />
-          </label>
-          <div className="mb-3 flex flex-col gap-1">
-            <span className="text-lab-muted">Ant brains</span>
-            <Segmented
-              label="Ant brains"
-              value={brain}
-              onChange={setBrain}
-              options={[
-                { value: 'neural', label: 'Neural network', title: 'Ant networks: untrained, or a trained brain loaded from Machine learning' },
-                { value: 'instinct', label: 'Demonstrator', title: 'The hand-written rules supervised learning imitates (not a network)' },
-                { value: 'random', label: 'No brain', title: 'Random actions, the baseline' },
-              ]}
-            />
-            {brain === 'neural' && (
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-lab-muted">{loaded ? loaded.label : 'untrained (random weights)'}</span>
-                {loaded && (
-                  <button className="text-lab-accent underline" onClick={() => loadBrain(null)}>
-                    untrained
-                  </button>
-                )}
+            <label className="block space-y-1.5">
+              <FieldLabel>Seed</FieldLabel>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  value={seed}
+                  onChange={(e) => setSeed(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                  className="w-full min-w-0 rounded-md border border-line bg-sunken px-3 py-1.5 text-[13px] tabular-nums hover:border-line-strong"
+                />
+                <button className={btn} onClick={() => setSeed(Math.floor(Math.random() * 1e6))}>New</button>
               </div>
-            )}
+            </label>
+            <label className="block space-y-1.5">
+              <FieldLabel value={antCount}>Ants</FieldLabel>
+              <input type="range" min={MIN_ANTS} max={MAX_ANTS} step={10} value={antCount} onChange={(e) => setAntCount(Number(e.target.value))} className="w-full" />
+            </label>
+            <div className="space-y-1.5">
+              <FieldLabel>Ant brains</FieldLabel>
+              <Segmented
+                label="Ant brains"
+                value={brain}
+                onChange={setBrain}
+                options={[
+                  { value: 'neural', label: 'Network', title: 'Ant networks: untrained, or a trained brain loaded from Machine learning' },
+                  { value: 'instinct', label: 'Demonstrator', title: 'The hand-written rules supervised learning imitates (not a network)' },
+                  { value: 'random', label: 'None', title: 'Random actions, the baseline' },
+                ]}
+              />
+              {brain === 'neural' && (
+                <p className="text-xs text-muted">
+                  {loaded ? loaded.label : 'Untrained (random weights)'}
+                  {loaded && (
+                    <button className={`${btnLink} mt-0.5 block text-xs`} onClick={() => loadBrain(null)}>
+                      Switch to untrained
+                    </button>
+                  )}
+                </p>
+              )}
+            </div>
+            <button className={`${btnPrimary} w-full`} onClick={() => rebuild()}>Build world</button>
           </div>
-          <button className={`${btn} w-full`} onClick={() => rebuild()}>Build world</button>
         </Panel>
 
         <Panel title="Sandbox tools">
           <Segmented label="Tool" value={tool} onChange={setTool} options={TOOLS} />
           {tool !== 'inspect' && (
-            <label className="mt-2 flex flex-col gap-1">
-              <span className="flex justify-between text-lab-muted">Brush <span className="font-mono text-lab-text">{brush}</span></span>
-              <input type="range" min={1} max={8} step={0.5} value={brush} onChange={(e) => setBrush(Number(e.target.value))} className="accent-lab-accent" />
+            <label className="mt-3 block space-y-1.5">
+              <FieldLabel value={brush}>Brush size</FieldLabel>
+              <input type="range" min={1} max={8} step={0.5} value={brush} onChange={(e) => setBrush(Number(e.target.value))} className="w-full" />
             </label>
           )}
-          <p className="mt-2 text-xs text-lab-muted">
-            {tool === 'inspect' ? 'Click an ant to inspect it.' : 'Left-drag on the world to paint. Right-drag orbits.'} Edits apply live.
+          <p className="mt-2 text-xs text-muted">
+            {tool === 'inspect' ? 'Click an ant to inspect it.' : 'Left-drag on the world to paint, right-drag to orbit.'} Edits apply live.
           </p>
         </Panel>
 
         <Panel title="Experiments">
-          <label className="flex flex-col gap-1">
-            <span className="flex justify-between text-lab-muted">Remove ants <span className="font-mono text-lab-text">{removePct}%</span></span>
-            <input type="range" min={10} max={80} step={5} value={removePct} onChange={(e) => setRemovePct(Number(e.target.value))} className="accent-lab-accent" />
+          <label className="block space-y-1.5">
+            <FieldLabel value={`${removePct}%`}>Remove ants</FieldLabel>
+            <input type="range" min={10} max={80} step={5} value={removePct} onChange={(e) => setRemovePct(Number(e.target.value))} className="w-full" />
           </label>
-          <button className={`${btn} mt-1 w-full`} onClick={() => sim.removeFraction(removePct / 100)}>Remove {removePct}% now</button>
-          <div className="mt-3 space-y-1">
+          <button className={`${btn} mt-2 w-full`} onClick={() => sim.removeFraction(removePct / 100)}>Remove {removePct}% now</button>
+          <div className="mt-3">
             <Toggle label="Pheromones" checked={signals.pheromones} onChange={(v) => setSignal('pheromones', v)} />
             <Toggle label="Ant-to-ant signals" checked={signals.antSignals} onChange={(v) => setSignal('antSignals', v)} hint="Spikes carried between ants that touch" />
             <Toggle label="Colony signal" checked={signals.colonySignal} onChange={(v) => setSignal('colonySignal', v)} hint="Average colony activity fed back to every ant" />
           </div>
-          <p className="mt-2 text-xs text-lab-muted">Recovery measurement and trained-vs-untrained comparisons arrive with training.</p>
         </Panel>
 
-        <Panel title="Show layers">
+        <Panel title="Show">
           <Toggle label="Job rings under ants" checked={layers.jobRings} onChange={(v) => setLayer('jobRings', v)} />
           <Toggle label="Pheromone trails" checked={layers.pheromone} onChange={(v) => setLayer('pheromone', v)} />
           <Toggle label="Food scent" checked={layers.scent} onChange={(v) => setLayer('scent', v)} />
@@ -265,42 +273,31 @@ export function App() {
         min={LEFT_MIN}
         max={LEFT_MAX}
         step={10}
-        reset={250}
+        reset={272}
         onChange={(v) => setLayout('left', v)}
         fromPointer={(x, box) => x - box.left - PAD - DIVIDER / 2}
       />
 
       {/* Center: colony world and brain side by side */}
       <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${layout.split}fr) ${DIVIDER}px minmax(0, ${1 - layout.split}fr)` }}>
-        <div className="relative min-h-0 overflow-hidden rounded-md border border-lab-line bg-black">
+        <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
           {view === '3d' ? (
             <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
           ) : (
             <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={false} />
           )}
-          <div className="absolute top-2 left-2 flex gap-1" role="group" aria-label="World view">
-            {(['3d', 'map'] as const).map((v) => (
-              <button
-                key={v}
-                aria-pressed={view === v}
-                onClick={() => setView(v)}
-                className={`rounded border px-2.5 py-1 text-xs font-medium ${view === v ? 'border-lab-accent bg-lab-panel/90 text-lab-accent' : 'border-lab-line bg-lab-panel/80 text-lab-text hover:border-lab-accent'}`}
-              >
-                {v === '3d' ? '3D' : 'Map'}
-              </button>
-            ))}
+          <div className="absolute top-2.5 left-2.5 flex gap-1.5">
+            <div className="rounded-md bg-canvas/85 backdrop-blur-sm">
+              <Segmented label="World view" value={view} onChange={setView} options={[{ value: '3d', label: '3D' }, { value: 'map', label: 'Map' }]} />
+            </div>
             {view === '3d' && selected !== null && (
-              <button
-                aria-pressed={follow}
-                onClick={() => setFollow(!follow)}
-                className={`rounded border px-2.5 py-1 text-xs font-medium ${follow ? 'border-lab-accent bg-lab-panel/90 text-lab-accent' : 'border-lab-line bg-lab-panel/80 text-lab-text hover:border-lab-accent'}`}
-              >
-                Follow ant #{selected}
+              <button aria-pressed={follow} onClick={() => setFollow(!follow)} className={`${btn} ${follow ? 'border-accent text-accent' : ''}`}>
+                {follow ? 'Following' : 'Follow'} ant {selected}
               </button>
             )}
           </div>
           {view === '3d' && (
-            <p className="pointer-events-none absolute right-2 bottom-2 rounded bg-lab-panel/80 px-2 py-1 text-xs text-lab-muted">
+            <p className="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md bg-canvas/80 px-2 py-1 text-xs text-muted">
               Drag to orbit, scroll to zoom, right-drag to pan
             </p>
           )}
@@ -316,28 +313,28 @@ export function App() {
           onChange={(v) => setLayout('split', v)}
           fromPointer={(x, box) => (x - box.left) / box.width}
         />
-        <div className="relative min-h-0 overflow-hidden rounded-md border border-lab-line bg-black">
+        <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
           <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
-          <div className="pointer-events-none absolute top-2 left-3 text-xs text-lab-muted">
-            <div className="font-semibold tracking-wide text-lab-text">LIVE COLONY BRAIN</div>
-            <div className="mt-1 flex flex-col gap-0.5">
-              <span><span className="mr-1.5 inline-block size-2 rounded-full bg-[#4fa3ff]" />senses</span>
-              <span><span className="mr-1.5 inline-block size-2 rounded-full bg-[#c58bff]" />memory</span>
-              <span><span className="mr-1.5 inline-block size-2 rounded-full bg-[#ffd27a]" />actions</span>
-              <span><span className="mr-1.5 inline-block size-2 rounded-full bg-white" />colony neuron (job colour)</span>
-            </div>
+          <div className="pointer-events-none absolute top-3 left-3.5">
+            <h2 className="text-[13px] font-semibold">Colony brain</h2>
+            <ul className="mt-1.5 space-y-0.5 text-xs text-muted">
+              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-sense" />Senses</li>
+              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-memory" />Memory</li>
+              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-action" />Actions</li>
+              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-ink" />Colony neuron (job colour)</li>
+            </ul>
           </div>
-          <p className="pointer-events-none absolute right-3 bottom-2 text-right font-mono text-xs text-lab-muted italic">
+          <p className="pointer-events-none absolute right-3.5 bottom-2.5 text-right text-xs text-muted tabular-nums">
             {!s
               ? ''
               : brain === 'neural'
-                ? `${neurons.toLocaleString()} neurons · ${s.stats.links} connections · ${s.stats.firing} firing`
+                ? `${neurons.toLocaleString()} neurons, ${s.stats.links} connections, ${s.stats.firing} firing`
                 : brain === 'instinct'
-                  ? 'demonstrator: hand-written rules, no neurons to show'
-                  : 'no brain: ants act at random (baseline)'}
+                  ? 'Demonstrator: hand-written rules, no neurons to show'
+                  : 'No brain: ants act at random (baseline)'}
           </p>
           {selected !== null && (
-            <button className="absolute top-2 right-2 rounded border border-lab-line bg-lab-panel/80 px-2.5 py-1 text-xs hover:border-lab-accent" onClick={() => setSelected(null)}>
+            <button className={`${btn} absolute top-2.5 right-2.5`} onClick={() => setSelected(null)}>
               Whole brain
             </button>
           )}
@@ -350,15 +347,15 @@ export function App() {
         min={RIGHT_MIN}
         max={RIGHT_MAX}
         step={10}
-        reset={330}
+        reset={340}
         onChange={(v) => setLayout('right', v)}
         fromPointer={(x, box) => box.right - PAD - DIVIDER / 2 - x}
       />
-      {/* Right: controller, ant inspector, readouts */}
-      <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto">
-        <Panel title="Ant brains">
-          <p className="font-mono text-sm text-lab-warn">{s?.controller ?? '...'}</p>
-          <p className="mt-1 text-xs text-lab-muted">
+      {/* Right: current brain, learning, inspector, readouts */}
+      <aside className="min-h-0 overflow-y-auto rounded-lg border border-line bg-surface">
+        <Panel title="Running now">
+          <p className="text-[15px] font-medium">{s?.controller ?? 'Starting'}</p>
+          <p className="mt-1 text-xs text-muted">
             {brain === 'instinct'
               ? 'Fixed hand-written rules: the teacher for supervised learning. Nothing here learns.'
               : brain === 'random'
@@ -366,7 +363,7 @@ export function App() {
                 : loaded
                   ? loaded.detail
                   : 'Real neurons with random weights: activity is real, behaviour is aimless until it learns.'}
-            {s?.learning.on && ' Learning while living is on: the weights are changing now.'}
+            {s?.learning.on && ' Learning while living is on, so the weights are changing now.'}
           </p>
         </Panel>
         <LearningPanel
@@ -395,11 +392,11 @@ export function App() {
           <Row label="Food delivered" value={s?.stats.foodDelivered ?? '-'} />
           <Row label="Food on ground" value={s?.stats.foodOnGround ?? '-'} />
           <Row label="Material picked / dropped" value={s ? `${s.stats.materialPickedUp} / ${s.stats.materialDropped}` : '-'} />
-          <div className="mt-2 border-t border-lab-line pt-2">
+          <div className="mt-2 border-t border-line pt-2">
             {JOB_NAMES.map((n, j) => (
-              <div key={n} className="flex items-center justify-between py-0.5">
-                <span className="flex items-center gap-2"><span className="inline-block size-3 rounded-full" style={{ background: JOB_COLORS[j] }} />{n}</span>
-                <span className="font-mono tabular-nums">{s ? s.stats[JOB_KEYS[j]] : '-'}</span>
+              <div key={n} className="flex items-center justify-between py-[3px] text-[13px]">
+                <span className="flex items-center gap-2 capitalize"><span className="size-2.5 rounded-full" style={{ background: JOB_COLORS[j] }} />{n}</span>
+                <span className="tabular-nums">{s ? s.stats[JOB_KEYS[j]] : '-'}</span>
               </div>
             ))}
           </div>
@@ -411,32 +408,32 @@ export function App() {
         </Panel>
         <Panel title="Run fingerprint">
           <p className="font-mono text-xs break-all">{s?.stateHash ?? '-'}</p>
-          <p className="mt-1 text-xs text-lab-muted">Same settings and no edits give the same fingerprint at the same tick.</p>
+          <p className="mt-1 text-xs text-muted">Same settings and no edits give the same fingerprint at the same tick.</p>
         </Panel>
       </aside>
 
       {/* Bottom: playback */}
-      <footer className="col-span-full flex flex-wrap items-center gap-2 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
-        <button className={`${btn} min-w-20`} onClick={() => (running ? sim.pause() : sim.play())}>{running ? 'Pause' : 'Play'}</button>
-        <button className={btn} disabled={running} onClick={() => sim.step(1)}>Step 1</button>
+      <footer className="col-span-full flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2">
+        <button className={`${btnPrimary} min-w-24`} onClick={() => (running ? sim.pause() : sim.play())}>{running ? 'Pause' : 'Play'}</button>
+        <button className={btn} disabled={running} onClick={() => sim.step(1)}>Step 1 tick</button>
         <button className={btn} disabled={running} onClick={() => sim.step(TICKS_PER_SECOND)}>Step 1 s</button>
-        <span className="ml-4 text-lab-muted">Speed</span>
-        <div className="flex gap-1" role="group" aria-label="Speed">
-          {SPEEDS.map((sp, i) => (
-            <button
-              key={sp.label}
-              aria-pressed={i === speedIdx}
-              className={`${btn} ${i === speedIdx ? 'border-lab-accent text-lab-accent' : ''}`}
-              onClick={() => { setSpeedIdx(i); sim.setSpeed(sp.value); }}
-            >
-              {sp.label}
-            </button>
-          ))}
+        <span className="ml-5 text-[13px] text-muted">Speed</span>
+        <div className="w-64">
+          <Segmented
+            label="Speed"
+            value={String(speedIdx)}
+            onChange={(v) => {
+              const i = Number(v);
+              setSpeedIdx(i);
+              sim.setSpeed(SPEEDS[i].value);
+            }}
+            options={SPEEDS.map((sp, i) => ({ value: String(i), label: sp.label }))}
+          />
         </div>
-        <span className="ml-auto font-mono text-sm text-lab-muted">
-          measured {running ? (s?.measuredTicksPerSec ?? 0).toFixed(0) : 0} ticks/s ({TICKS_PER_SECOND} ticks = 1 sim second)
+        {sim.error && <span className="text-[13px] text-danger">Error: {sim.error}</span>}
+        <span className="ml-auto text-xs text-muted tabular-nums">
+          {running ? (s?.measuredTicksPerSec ?? 0).toFixed(0) : 0} ticks/s measured, {TICKS_PER_SECOND} ticks = 1 simulated second
         </span>
-        {sim.error && <span className="text-red-400">Error: {sim.error}</span>}
       </footer>
     </div>
   );

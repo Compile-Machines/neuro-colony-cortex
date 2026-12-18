@@ -65,7 +65,7 @@ export function Splitter({
         }
       }}
     >
-      <div className="h-16 w-1 rounded-full bg-lab-line transition-colors group-hover:bg-lab-accent group-focus-visible:bg-lab-accent group-active:bg-lab-accent" />
+      <div className="h-16 w-1 rounded-full bg-line-strong transition-colors group-hover:bg-accent group-focus-visible:bg-accent group-active:bg-accent" />
     </div>
   );
 }

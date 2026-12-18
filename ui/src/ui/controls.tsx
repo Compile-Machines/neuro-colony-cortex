@@ -1,55 +1,219 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 
-export const btn =
-  'rounded border border-lab-line bg-lab-raised px-3 py-1.5 font-medium hover:border-lab-accent disabled:opacity-40';
+const base =
+  'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40';
 
-export function Panel({ title, children, className = '' }: { title: string; children: ReactNode; className?: string }) {
+/** Secondary action. */
+export const btn = `${base} border border-line bg-raised text-ink hover:border-line-strong hover:bg-sunken active:bg-canvas`;
+/** The one main action of an area. */
+export const btnPrimary = `${base} bg-accent text-on-accent hover:bg-accent-strong active:bg-accent disabled:hover:bg-accent`;
+/** Text-only action (inline). */
+export const btnLink = 'text-[13px] text-accent underline-offset-2 hover:underline';
+
+/** A section of a side column: sections are separated by hairlines, not boxed. */
+export function Panel({ title, children, aside, className = '' }: { title: string; children: ReactNode; aside?: ReactNode; className?: string }) {
   return (
-    <section className={`rounded-md border border-lab-line bg-lab-panel p-3 ${className}`}>
-      <h2 className="mb-2 text-xs font-semibold tracking-wider text-lab-muted uppercase">{title}</h2>
+    <section className={`border-t border-line px-4 py-4 first:border-t-0 ${className}`}>
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 className="text-[13px] font-semibold text-ink">{title}</h2>
+        {aside}
+      </div>
       {children}
     </section>
   );
 }
 
+/** A labelled readout. Numbers use aligned digits. */
 export function Row({ label, value }: { label: string; value: ReactNode }) {
   return (
-    <div className="flex justify-between gap-2 py-0.5">
-      <span className="text-lab-muted">{label}</span>
-      <span className="font-mono tabular-nums">{value}</span>
+    <div className="flex justify-between gap-3 py-[3px] text-[13px]">
+      <span className="text-muted">{label}</span>
+      <span className="text-right tabular-nums">{value}</span>
     </div>
+  );
+}
+
+/** Field label with an optional value shown on the right (for sliders). */
+export function FieldLabel({ children, value }: { children: ReactNode; value?: ReactNode }) {
+  return (
+    <span className="flex justify-between text-[13px] text-muted">
+      {children}
+      {value !== undefined && <span className="text-ink tabular-nums">{value}</span>}
+    </span>
   );
 }
 
 export function Toggle({ label, checked, onChange, hint }: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string }) {
   return (
-    <label className="flex cursor-pointer items-start gap-2 py-0.5" title={hint}>
-      <input type="checkbox" className="mt-1 accent-lab-accent" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="flex cursor-pointer items-start gap-2.5 py-1 text-[13px]">
+      <input type="checkbox" className="mt-0.5 size-4 shrink-0 cursor-pointer" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>
         {label}
-        {hint && <span className="block text-xs text-lab-muted">{hint}</span>}
+        {hint && <span className="block text-xs text-muted">{hint}</span>}
       </span>
     </label>
   );
 }
 
-/** Small segmented button group. */
+/** Segmented control: one track, equal segments, the chosen one raised. */
 export function Segmented<T extends string>({
-  value, options, onChange, label,
-}: { value: T; options: { value: T; label: string; title?: string }[]; onChange: (v: T) => void; label: string }) {
+  value, options, onChange, label, columns,
+}: {
+  value: T;
+  options: { value: T; label: string; title?: string }[];
+  onChange: (v: T) => void;
+  label: string;
+  /** Lay segments on a grid of this many columns (for long option lists). */
+  columns?: number;
+}) {
   return (
-    <div className="flex flex-wrap gap-1" role="group" aria-label={label}>
-      {options.map((o) => (
-        <button
-          key={o.value}
-          title={o.title}
-          aria-pressed={o.value === value}
-          onClick={() => onChange(o.value)}
-          className={`rounded border px-2 py-1 text-sm ${o.value === value ? 'border-lab-accent bg-lab-raised text-lab-accent' : 'border-lab-line bg-lab-bg hover:border-lab-accent'}`}
+    <div
+      className={`${columns ? 'grid' : 'flex flex-wrap'} gap-0.5 rounded-md border border-line bg-sunken p-0.5`}
+      style={columns ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
+      role="group"
+      aria-label={label}
+    >
+      {options.map((o) => {
+        const on = o.value === value;
+        return (
+          <button
+            key={o.value}
+            title={o.title || undefined}
+            aria-pressed={on}
+            onClick={() => onChange(o.value)}
+            className={`flex-auto rounded px-2 py-1 text-[13px] whitespace-nowrap transition-colors ${
+              on ? 'bg-raised font-medium text-ink shadow-sm ring-1 ring-line-strong' : 'text-muted hover:bg-raised/60 hover:text-ink'
+            }`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Chevron() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-4 shrink-0 text-muted" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+/**
+ * Single-choice dropdown (listbox pattern): a button that announces the value, and a list with
+ * arrow keys, Home/End, typeahead, Enter/Space to choose and Escape to close.
+ */
+export function Listbox<T extends string>({
+  value, options, onChange, label,
+}: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; label: string }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const typed = useRef({ text: '', at: 0 });
+  const current = options.find((o) => o.value === value);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', close);
+    list.current?.focus();
+    return () => document.removeEventListener('pointerdown', close);
+  }, [open]);
+
+  const openList = () => {
+    setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+    setOpen(true);
+  };
+  const choose = (i: number) => {
+    if (options[i]) onChange(options[i].value);
+    setOpen(false);
+    button.current?.focus();
+  };
+  const onListKey = (e: React.KeyboardEvent) => {
+    const last = options.length - 1;
+    const keys: Record<string, () => void> = {
+      ArrowDown: () => setActive((a) => Math.min(last, a + 1)),
+      ArrowUp: () => setActive((a) => Math.max(0, a - 1)),
+      Home: () => setActive(0),
+      End: () => setActive(last),
+      Enter: () => choose(active),
+      ' ': () => choose(active),
+      Escape: () => {
+        setOpen(false);
+        button.current?.focus();
+      },
+      Tab: () => setOpen(false),
+    };
+    if (keys[e.key]) {
+      if (e.key !== 'Tab') e.preventDefault();
+      keys[e.key]();
+    } else if (e.key.length === 1) {
+      const now = performance.now();
+      typed.current = { text: (now - typed.current.at < 600 ? typed.current.text : '') + e.key.toLowerCase(), at: now };
+      const hit = options.findIndex((o) => o.label.toLowerCase().startsWith(typed.current.text));
+      if (hit >= 0) setActive(hit);
+    }
+  };
+
+  return (
+    <div ref={root} className="relative">
+      <button
+        ref={button}
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={`${id}-list`}
+        aria-label={`${label}: ${current?.label ?? ''}`}
+        onClick={() => (open ? setOpen(false) : openList())}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            openList();
+          }
+        }}
+        className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-sunken py-1.5 pr-2.5 pl-3 text-left text-[13px] text-ink transition-colors hover:border-line-strong"
+      >
+        <span className="truncate">{current?.label ?? 'Choose'}</span>
+        <Chevron />
+      </button>
+      {open && (
+        <ul
+          ref={list}
+          id={`${id}-list`}
+          role="listbox"
+          tabIndex={-1}
+          aria-label={label}
+          aria-activedescendant={`${id}-${active}`}
+          onKeyDown={onListKey}
+          className="absolute z-20 mt-1 max-h-72 w-full overflow-auto rounded-md border border-line-strong bg-raised p-1 shadow-lg outline-none"
         >
-          {o.label}
-        </button>
-      ))}
+          {options.map((o, i) => (
+            <li
+              key={o.value}
+              id={`${id}-${i}`}
+              role="option"
+              aria-selected={o.value === value}
+              onPointerEnter={() => setActive(i)}
+              onClick={() => choose(i)}
+              className={`flex cursor-pointer items-center justify-between rounded px-2.5 py-1.5 text-[13px] ${i === active ? 'bg-sunken text-ink' : 'text-ink'}`}
+            >
+              {o.label}
+              {o.value === value && (
+                <svg viewBox="0 0 24 24" className="size-4 text-accent" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M20 6 9 17l-5-5" />
+                </svg>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

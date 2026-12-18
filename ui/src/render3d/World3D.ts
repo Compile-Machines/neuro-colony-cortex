@@ -203,7 +203,7 @@ export class World3D {
     this.brush.visible = false;
     const mk = new THREE.ConeGeometry(0.28, 0.6, 12);
     mk.rotateX(Math.PI);
-    this.marker = new THREE.Mesh(mk, new THREE.MeshBasicMaterial({ color: 0x22d3ee }));
+    this.marker = new THREE.Mesh(mk, new THREE.MeshBasicMaterial({ color: 0xffd98a }));
     this.marker.visible = false;
     this.scene.add(this.brush, this.marker);
 

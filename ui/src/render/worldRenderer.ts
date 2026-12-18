@@ -1,7 +1,7 @@
 import { Carry, Material } from '../engine/constants';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
 
-export const JOB_COLORS = ['#7dd3fc', '#fbbf24', '#fb7185', '#64748b'] as const;
+export const JOB_COLORS = ['#f2ece0', '#e3b25b', '#e07a6a', '#8d867c'] as const;
 
 /** Anything that can draw the world (2D map or 3D view). */
 export interface WorldDrawer {
@@ -123,7 +123,7 @@ export class WorldRenderer implements WorldDrawer {
     const ox = (c.width - s.width * scale) / 2, oy = (c.height - s.height * scale) / 2;
     this.view = { ox, oy, scale, dpr };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#05080c';
+    ctx.fillStyle = '#0e0d0c';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.grid, ox, oy, s.width * scale, s.height * scale);
@@ -155,7 +155,7 @@ export class WorldRenderer implements WorldDrawer {
       if (!f.antAlive[a] || f.antCarry[a] === Carry.None) continue;
       const h = f.antHeading[a];
       const x = ox + (f.antX[a] + Math.cos(h) * 0.6) * scale, y = oy + (f.antY[a] + Math.sin(h) * 0.6) * scale;
-      ctx.fillStyle = f.antCarry[a] === Carry.Food ? '#fde047' : f.antCarry[a] === Carry.Twig ? '#d6a15c' : '#e2e8f0';
+      ctx.fillStyle = f.antCarry[a] === Carry.Food ? '#fde047' : f.antCarry[a] === Carry.Twig ? '#d6a15c' : '#d8d2c6';
       ctx.fillRect(x - r * 0.6, y - r * 0.6, r * 1.2, r * 1.2);
     }
   }

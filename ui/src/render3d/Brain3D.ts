@@ -33,9 +33,9 @@ const PULSE_MS = 380;
 const FLASH_MS = 260;
 const CLUSTER_R = 0.32;
 
-const COL_IN = new THREE.Color(0x4fa3ff);
-const COL_HID = new THREE.Color(0xc58bff);
-const COL_OUT = new THREE.Color(0xffd27a);
+const COL_IN = new THREE.Color(0x9ec28a);
+const COL_HID = new THREE.Color(0xc99ab5);
+const COL_OUT = new THREE.Color(0xe3b25b);
 const JOB = JOB_COLORS.map((c) => new THREE.Color(c));
 const DIM = 0.04;
 
@@ -159,7 +159,7 @@ export class Brain3D {
   constructor(private canvas: HTMLCanvasElement, private events: BrainEvents = {}) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.scene.background = new THREE.Color(0x000000);
+    this.scene.background = new THREE.Color(0x0e0d0c);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.autoRotate = true;
@@ -191,7 +191,7 @@ export class Brain3D {
     pg.setAttribute('position', this.pulsePos);
     pg.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_PULSES).fill(0.28), 1));
     const pc = new Float32Array(MAX_PULSES * 3);
-    for (let i = 0; i < MAX_PULSES; i++) pc.set([0.55, 0.9, 1.0], i * 3);
+    for (let i = 0; i < MAX_PULSES; i++) pc.set([1.0, 0.86, 0.6], i * 3);
     pg.setAttribute('aColor', new THREE.BufferAttribute(pc, 3));
     pg.setDrawRange(0, 0);
     this.pulses = new THREE.Points(pg, pointsMaterial());
@@ -210,7 +210,7 @@ export class Brain3D {
         }`,
       fragmentShader: /* glsl */ `
         varying float vRim;
-        void main() { gl_FragColor = vec4(vec3(0.35, 0.45, 0.75) * vRim * 0.22, 1.0); }`,
+        void main() { gl_FragColor = vec4(vec3(0.62, 0.55, 0.45) * vRim * 0.2, 1.0); }`,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
@@ -224,7 +224,7 @@ export class Brain3D {
 
     this.highlight = new THREE.Mesh(
       new THREE.SphereGeometry(CLUSTER_R * 1.9, 20, 14),
-      new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.7 }),
+      new THREE.MeshBasicMaterial({ color: 0xe8dcc4, wireframe: true, transparent: true, opacity: 0.7 }),
     );
     this.highlight.visible = false;
     this.scene.add(this.highlight);
@@ -344,7 +344,7 @@ export class Brain3D {
       const sig = Math.min(1, sab + sba);
       // Idle connections are faint; a connection carrying a spike right now lights up.
       const base = 0.04 * strength;
-      c.setRGB(base + sig * 0.25, base * 1.2 + sig * 0.6, base * 1.8 + sig * 0.85);
+      c.setRGB(base * 1.8 + sig * 0.95, base * 1.5 + sig * 0.8, base * 1.1 + sig * 0.55);
       this.links.setColorAt(l, c);
       if (sab > 0) this.spawn(a, b, now);
       if (sba > 0) this.spawn(b, a, now);

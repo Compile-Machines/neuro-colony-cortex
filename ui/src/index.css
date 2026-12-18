@@ -1,14 +1,33 @@
 @import "tailwindcss";
 
+/*
+ * The one theme: warm graphite, one muted amber accent, no blue. Every UI colour comes from here
+ * (the 3D renderers mirror the data-* values for the brain view).
+ */
 @theme {
-  --color-lab-bg: #0a0e13;
-  --color-lab-panel: #111820;
-  --color-lab-raised: #18222d;
-  --color-lab-line: #263443;
-  --color-lab-text: #dde6ef;
-  --color-lab-muted: #9aabbf;
-  --color-lab-accent: #5eead4;
-  --color-lab-warn: #fbbf24;
+  --color-canvas: #121110;
+  --color-surface: #1a1917;
+  --color-sunken: #232120;
+  --color-raised: #2a2826;
+  --color-line: #302d2a;
+  --color-line-strong: #4a4540;
+  --color-ink: #ece7df;
+  --color-muted: #a39c92;
+  --color-accent: #d9a85b;
+  --color-accent-strong: #e8bd78;
+  --color-accent-soft: #3a2f1f;
+  --color-on-accent: #1b1610;
+  --color-danger: #e5806f;
+  --color-good: #a9c98f;
+
+  /* Neuron groups and chart series (same hues as the brain view) */
+  --color-data-sense: #9ec28a;
+  --color-data-memory: #c99ab5;
+  --color-data-action: #e3b25b;
+  --color-data-second: #8d867c;
+
+  --color-stage: #0e0d0c;
+
   --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
@@ -23,13 +42,26 @@ html {
 
 body {
   margin: 0;
-  background: var(--color-lab-bg);
-  color: var(--color-lab-text);
+  background: var(--color-canvas);
+  color: var(--color-ink);
   font-family: var(--font-sans);
   font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-lab-accent);
+  outline: 2px solid var(--color-accent);
   outline-offset: 2px;
+}
+
+input[type="checkbox"],
+input[type="range"] {
+  accent-color: var(--color-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }

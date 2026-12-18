@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WorldConfig } from '../engine/engine';
 import type { LiveFrame } from '../workers/protocol';
-import { btn, Panel, Row, Segmented, Toggle } from './controls';
+import { btn, btnPrimary, Panel, Row, Segmented, Toggle } from './controls';
 import { LineChart } from './LineChart';
 import type { BrainRecord, useTraining } from './useTraining';
 
@@ -32,9 +32,9 @@ const sd = (a: number[]) => {
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
-    <div className="border-t border-lab-line pt-3 first:border-t-0 first:pt-0">
-      <h3 className="mb-1.5 flex items-center gap-2 text-sm font-semibold">
-        <span className="flex size-5 items-center justify-center rounded-full bg-lab-raised font-mono text-xs text-lab-accent">{n}</span>
+    <div className="border-t border-line pt-4 first:border-t-0 first:pt-0">
+      <h3 className="mb-1.5 flex items-baseline gap-2 text-[13px] font-semibold">
+        <span className="text-muted tabular-nums">{n}.</span>
         {title}
       </h3>
       {children}
@@ -45,8 +45,8 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
 function Progress({ value, label }: { value: number; label: string }) {
   return (
     <div className="my-1.5" role="progressbar" aria-label={label} aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
-      <div className="h-1.5 overflow-hidden rounded bg-lab-bg">
-        <div className="h-full bg-lab-accent transition-[width]" style={{ width: `${Math.min(100, value * 100)}%` }} />
+      <div className="h-1 overflow-hidden rounded-full bg-sunken">
+        <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.min(100, value * 100)}%` }} />
       </div>
     </div>
   );
@@ -145,28 +145,28 @@ export function LearningPanel({
 
   return (
     <Panel title="Machine learning">
-      <p className="mb-3 text-xs text-lab-muted">
+      <p className="mb-4 text-xs text-muted">
         Three kinds of learning, written from scratch. The ants are never told what to do: they only change their own network weights.
       </p>
-      <div className="space-y-3">
+      <div className="space-y-4">
         <Step n={1} title="Supervised: learn ant instincts">
-          <p className="text-xs text-lab-muted">
+          <p className="text-xs text-muted">
             A hand-written demonstrator (wander, follow trails, carry food home, lay a trail) produces teaching data. The network learns to
             imitate it by backpropagation through time, with DAgger so it also learns to recover from its own mistakes.
           </p>
-          <div className="mt-2 flex flex-wrap gap-1">
+          <div className="mt-3 flex flex-wrap gap-1.5">
             {pre.status === 'running' ? (
               <button className={btn} onClick={t.cancelPretrain}>Cancel</button>
             ) : (
-              <button className={btn} onClick={() => t.startPretrain(seed)}>{t.pretrained ? 'Pretrain again' : 'Pretrain'}</button>
+              <button className={t.pretrained ? btn : btnPrimary} onClick={() => t.startPretrain(seed)}>{t.pretrained ? 'Pretrain again' : 'Pretrain'}</button>
             )}
-            {t.pretrained && <button className={btn} onClick={() => loadBrain(t.pretrained)}>Use in sandbox</button>}
+            {t.pretrained && <button className={btnPrimary} onClick={() => loadBrain(t.pretrained)}>Use in sandbox</button>}
             <button className={btn} onClick={watchDemonstrator} title="Run the hand-written rules themselves (not a network)">
               Watch demonstrator
             </button>
           </div>
           {pre.status === 'running' && <Progress value={pre.report ? pre.report.done / pre.report.total : 0} label="Pretraining progress" />}
-          {pre.status === 'error' && <p className="mt-1 text-xs text-red-400">Pretraining failed: {pre.error}</p>}
+          {pre.status === 'error' && <p className="mt-1 text-xs text-danger">Pretraining failed: {pre.error}</p>}
           {pre.report && pre.report.history.length > 0 && (
             <div className="mt-2">
               <LineChart
@@ -174,8 +174,8 @@ export function LearningPanel({
                 yLabel="loss"
                 describe={`Imitation loss per epoch: training ${last?.train.loss.toFixed(3)}, held-out ${last?.heldOut.loss.toFixed(3)}`}
                 series={[
-                  { name: 'training loss', color: '#5eead4', values: pre.report.history.map((h) => h.train.loss) },
-                  { name: 'held-out loss', color: '#fbbf24', values: pre.report.history.map((h) => h.heldOut.loss), dashed: true },
+                  { name: 'training loss', color: 'var(--color-accent)', values: pre.report.history.map((h) => h.train.loss) },
+                  { name: 'held-out loss', color: 'var(--color-data-second)', values: pre.report.history.map((h) => h.heldOut.loss), dashed: true },
                 ]}
               />
               {last && (
@@ -191,7 +191,7 @@ export function LearningPanel({
         </Step>
 
         <Step n={2} title="Reinforcement: learn from experience">
-          <p className="text-xs text-lab-muted">
+          <p className="text-xs text-muted">
             While living, every ant's neurons are slightly noisy. When an ant runs into a reward or a penalty, the colony brain shifts its
             weights toward whatever noise came just before (reward-modulated node perturbation). All ants teach one shared brain.
           </p>
@@ -202,9 +202,11 @@ export function LearningPanel({
               onChange={(v) => setLearn(v, learnRate)}
               hint={neural ? 'Rings flash green on a reward, red on a penalty' : 'Needs "Neural network" ant brains'}
             />
-            <div className="mt-1 flex items-center gap-2">
-              <span className="text-xs text-lab-muted">Rate</span>
-              <Segmented label="Learning rate" value={String(learnRate)} options={RATES} onChange={(v) => setLearn(learnOn, Number(v))} />
+            <div className="mt-2 flex items-center gap-3">
+              <span className="w-20 shrink-0 text-[13px] text-muted">Rate</span>
+              <div className="flex-1">
+                <Segmented label="Learning rate" value={String(learnRate)} options={RATES} onChange={(v) => setLearn(learnOn, Number(v))} />
+              </div>
             </div>
           </div>
           {l?.on && (
@@ -213,7 +215,7 @@ export function LearningPanel({
                 xLabel="every 30 sim s"
                 yLabel="reward/min"
                 describe={`Colony reward per simulated minute while learning, latest ${rewardHistory.at(-1)?.toFixed(1) ?? 'none'}`}
-                series={[{ name: 'colony reward per sim minute', color: '#4ade80', values: rewardHistory }]}
+                series={[{ name: 'colony reward per sim minute', color: 'var(--color-accent)', values: rewardHistory }]}
               />
               <Row label="Total reward" value={l.totalReward.toFixed(1)} />
               <Row label="Weight updates" value={l.updates.toLocaleString()} />
@@ -221,30 +223,31 @@ export function LearningPanel({
             </div>
           )}
           <details className="mt-2 text-xs">
-            <summary className="cursor-pointer text-lab-muted">Rewards (foraging lesson)</summary>
+            <summary className="cursor-pointer text-muted">Rewards (foraging lesson)</summary>
             <table className="mt-1 w-full">
               <tbody>
                 {REWARD_TABLE.map(([k, v]) => (
                   <tr key={k}>
-                    <td className="py-0.5 text-lab-muted">{k}</td>
-                    <td className="text-right font-mono">{v}</td>
+                    <td className="py-0.5 text-muted">{k}</td>
+                    <td className="pl-3 text-right tabular-nums">{v}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <p className="mt-1 text-lab-muted">Dropping food outside the nest costs what picking it up earned, so the ants cannot farm the pick-up reward.</p>
+            <p className="mt-1 text-muted">Dropping food outside the nest costs what picking it up earned, so the ants cannot farm the pick-up reward.</p>
           </details>
         </Step>
 
         <Step n={3} title="Evolution: over generations">
-          <p className="text-xs text-lab-muted">
+          <p className="text-xs text-muted">
             A population of colony brains, each tested in the same seeded training worlds and scored by the lesson's rewards. Best ones
             survive; the rest come from crossover and mutation. Runs on {t.workers || 'several'} background workers.
           </p>
           {evo.status === 'idle' && !t.savedEvolution && (
-            <div className="mt-2 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="w-16 text-xs text-lab-muted">Start from</span>
+            <div className="mt-3 space-y-3">
+              <div className="space-y-1.5">
+                <span className="block text-[13px] text-muted">Start from</span>
+                <div>
                 <Segmented
                   label="Start from"
                   value={evoBase}
@@ -255,17 +258,23 @@ export function LearningPanel({
                     { value: 'random', label: 'Random' },
                   ]}
                 />
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="w-16 text-xs text-lab-muted">Colonies</span>
+              <div className="space-y-1.5">
+                <span className="block text-[13px] text-muted">Colonies</span>
+                <div>
                 <Segmented label="Population" value={pop} onChange={setPop} options={['16', '32', '64'].map((v) => ({ value: v, label: v }))} />
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="w-16 text-xs text-lab-muted">Worlds each</span>
+              <div className="space-y-1.5">
+                <span className="block text-[13px] text-muted">Worlds each</span>
+                <div>
                 <Segmented label="Worlds per test" value={worlds} onChange={setWorlds} options={['1', '2', '3'].map((v) => ({ value: v, label: v }))} />
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="w-16 text-xs text-lab-muted">Life</span>
+              <div className="space-y-1.5">
+                <span className="block text-[13px] text-muted">Life</span>
+                <div>
                 <Segmented
                   label="Life length"
                   value={life}
@@ -276,10 +285,11 @@ export function LearningPanel({
                     { value: '3000', label: '300 s' },
                   ]}
                 />
+                </div>
               </div>
               <Toggle label="Also learn during each life" checked={evoLearn} onChange={setEvoLearn} hint="Evolution then selects brains that learn well" />
-              <label className="flex items-center gap-2 text-sm">
-                <span className="text-xs text-lab-muted">Stop after</span>
+              <label className="flex items-center gap-3 text-[13px]">
+                <span className="w-20 shrink-0 text-muted">Stop after</span>
                 <input
                   type="number"
                   min={1}
@@ -290,17 +300,17 @@ export function LearningPanel({
                     setMaxGen(v);
                     t.setMaxGenerations(v);
                   }}
-                  className="w-20 rounded border border-lab-line bg-lab-bg px-2 py-1 font-mono"
+                  className="w-20 rounded-md border border-line bg-sunken px-2.5 py-1 tabular-nums hover:border-line-strong"
                 />
-                <span className="text-xs text-lab-muted">generations</span>
+                <span className="text-muted">generations</span>
               </label>
             </div>
           )}
-          <div className="mt-2 flex flex-wrap gap-1">
-            {evo.status === 'idle' && !t.savedEvolution && <button className={btn} onClick={startEvo} disabled={!world}>Start evolution</button>}
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {evo.status === 'idle' && !t.savedEvolution && <button className={btnPrimary} onClick={startEvo} disabled={!world}>Start evolution</button>}
             {evo.status === 'idle' && t.savedEvolution && (
               <>
-                <button className={btn} onClick={() => t.resumeEvolution()}>Resume saved run</button>
+                <button className={btnPrimary} onClick={() => t.resumeEvolution()}>Resume saved run</button>
                 <button className={btn} onClick={t.resetEvolution}>Discard it</button>
               </>
             )}
@@ -320,7 +330,7 @@ export function LearningPanel({
               <Row label="Generation" value={`${done} / ${evo.maxGenerations}`} />
               <Row label="Speed (measured)" value={evo.gensPerMin > 0 ? `${evo.gensPerMin.toFixed(1)} gen/min` : 'measuring'} />
               <Row label="Time left" value={evo.etaMinutes === null ? 'measuring' : evo.etaMinutes < 1 ? '< 1 min' : `${evo.etaMinutes.toFixed(0)} min`} />
-              <Row label="Started from" value={<span className="font-sans">{evo.baseLabel}</span>} />
+              <Row label="Started from" value={evo.baseLabel} />
               {evo.savedGeneration !== null && <Row label="Autosaved at" value={`generation ${evo.savedGeneration}`} />}
               {history.length > 0 && (
                 <>
@@ -332,8 +342,8 @@ export function LearningPanel({
                       yLabel="score"
                       describe={`Score per generation: best ${history[done - 1].best.toFixed(1)}, average ${history[done - 1].mean.toFixed(1)}`}
                       series={[
-                        { name: 'best colony', color: '#5eead4', values: history.map((h) => h.best) },
-                        { name: 'average colony', color: '#9aabbf', values: history.map((h) => h.mean), dashed: true },
+                        { name: 'best colony', color: 'var(--color-accent)', values: history.map((h) => h.best) },
+                        { name: 'average colony', color: 'var(--color-data-second)', values: history.map((h) => h.mean), dashed: true },
                       ]}
                     />
                   </div>
@@ -344,35 +354,35 @@ export function LearningPanel({
         </Step>
 
         <Step n={4} title="Proof: test on new worlds">
-          <p className="text-xs text-lab-muted">
+          <p className="text-xs text-muted">
             Every brain runs in worlds it never trained in, with learning switched off, so the score shows what it really knows.
           </p>
-          <button className={`${btn} mt-2`} onClick={compare} disabled={t.compare.status === 'running' || !world}>
+          <button className={`${btnPrimary} mt-3`} onClick={compare} disabled={t.compare.status === 'running' || !world}>
             {t.compare.status === 'running' ? 'Testing...' : 'Compare brains'}
           </button>
           {t.compare.status === 'done' && (
             <div className="mt-2">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="text-lab-muted">
+                  <tr className="text-muted">
                     <th className="py-0.5 text-left font-normal">Brain</th>
                     <th className="px-1 text-right font-normal">Score</th>
-                    <th className="text-right font-normal">Food</th>
+                    <th className="pl-3 text-right font-normal">Food</th>
                   </tr>
                 </thead>
                 <tbody>
                   {t.compare.rows.map((r) => (
-                    <tr key={r.name} className="border-t border-lab-line">
+                    <tr key={r.name} className="border-t border-line">
                       <td className="py-1 pr-1">{r.name}</td>
-                      <td className="text-right font-mono whitespace-nowrap">
+                      <td className="text-right whitespace-nowrap">
                         {mean(r.scores).toFixed(0)} ± {sd(r.scores).toFixed(0)}
                       </td>
-                      <td className="text-right font-mono">{mean(r.delivered).toFixed(0)}</td>
+                      <td className="pl-3 text-right tabular-nums">{mean(r.delivered).toFixed(0)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              <p className="mt-1 text-xs text-lab-muted">
+              <p className="mt-1 text-xs text-muted">
                 Score is the average ± spread (standard deviation) over the worlds; food is the average delivered. {t.compare.note}
               </p>
             </div>
