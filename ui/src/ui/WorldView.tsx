@@ -8,10 +8,12 @@ interface ViewProps {
   events: WorldEvents;
   selected: number | null;
   follow: boolean;
+  /** 3D only: cut the world open at the nest to show it underground. */
+  cutaway?: boolean;
 }
 
 /** 3D view (WebGL): modelled ants, terrain, water and material. */
-export function World3DView({ attach, interaction, events, selected, follow }: ViewProps) {
+export function World3DView({ attach, interaction, events, selected, follow, cutaway = false }: ViewProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<World3D | null>(null);
@@ -36,6 +38,7 @@ export function World3DView({ attach, interaction, events, selected, follow }: V
   useEffect(() => viewRef.current?.setEvents(events), [events]);
   useEffect(() => viewRef.current?.setSelected(selected), [selected]);
   useEffect(() => viewRef.current?.setFollow(follow), [follow]);
+  useEffect(() => viewRef.current?.setCutaway(cutaway), [cutaway]);
 
   return (
     <div ref={boxRef} className="absolute inset-0">

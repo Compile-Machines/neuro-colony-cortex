@@ -4,6 +4,7 @@ import { Carry, Material } from '../engine/constants';
 import { JOB_COLORS, type Layers } from '../render/worldRenderer';
 import { AntEvent } from '../engine/engine';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
+import { Nest3D } from './Nest3D';
 import { createAntGeometry, createAntMaterial } from './antModel';
 
 /** Vertical exaggeration: engine height units -> scene units (1 cell = 1 unit). */
@@ -132,6 +133,11 @@ export class World3D {
   private selected: number | null = null;
   private follow = false;
   private marker: THREE.Mesh;
+  /** The nest underground, shown as a cutaway through the world at the entrance. */
+  private nest3d = new Nest3D();
+  private cutaway = false;
+  private clipOn = false;
+  private savedView: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private scenery = new THREE.Group();
 
   constructor(canvas: HTMLCanvasElement, events: WorldEvents = {}) {
@@ -143,6 +149,7 @@ export class World3D {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.85;
+    this.renderer.localClippingEnabled = true;
 
     this.scene.background = skyTexture();
     this.scene.fog = new THREE.Fog(0xdfe8ee, 180, 520);
@@ -158,7 +165,7 @@ export class World3D {
     sc.far = 400;
     this.scene.add(sun, sun.target);
     this.scene.userData.sun = sun;
-    this.scene.add(this.staticGroup, this.scenery);
+    this.scene.add(this.staticGroup, this.scenery, this.nest3d.group);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
@@ -304,6 +311,7 @@ export class World3D {
       hole.rotation.x = -Math.PI / 2;
       hole.position.set(nx, this.heightAt(nx, ny) + 0.05, ny);
       this.staticGroup.add(ring, hole);
+      this.nest3d.place(nx, ny, W, (x, y) => this.heightAt(x, y));
     }
 
     // Loose items (rebuilt every frame from the engine's grid).
@@ -407,6 +415,7 @@ export class World3D {
 
   draw(f: LiveFrame, layers: Layers): void {
     if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles) return;
+    this.nest3d.update(f.underground);
     const W = this.width, n = W * this.height;
 
     // Terrain tint: pheromone trails and food scent.
@@ -517,9 +526,52 @@ export class World3D {
     this.jobRings.visible = layers.jobRings;
   }
 
+  /** Show the nest underground: cut the world open along the entrance and look at the cut. */
+  setCutaway(on: boolean): void {
+    if (on === this.cutaway) return;
+    this.cutaway = on;
+    this.nest3d.setVisible(on);
+    this.nest3d.update(this.frame?.underground ?? null);
+    if (on) {
+      this.savedView = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
+      const v = this.nest3d.viewpoint();
+      this.camera.position.copy(v.pos);
+      this.controls.target.copy(v.target);
+      this.controls.maxPolarAngle = 1.75;
+    } else {
+      this.controls.maxPolarAngle = 1.45;
+      if (this.savedView) {
+        this.camera.position.copy(this.savedView.pos);
+        this.controls.target.copy(this.savedView.target);
+      }
+    }
+    this.controls.update();
+  }
+
+  /** Clip everything except the nest cut itself to the far side of the cut (or unclip). */
+  private applyClip(): void {
+    const on = this.cutaway && !!this.frame?.underground;
+    if (!on && !this.clipOn) return;
+    this.clipOn = on;
+    const planes = on ? [this.nest3d.clip] : [];
+    this.scene.traverse((o) => {
+      if (o.parent === this.nest3d.group) return;
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!m) return;
+      for (const mat of Array.isArray(m) ? m : [m]) {
+        if (mat.clippingPlanes?.length !== planes.length) {
+          mat.clippingPlanes = planes;
+          mat.clipShadows = on;
+          mat.needsUpdate = true;
+        }
+      }
+    });
+  }
+
   private loop(): void {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
+    this.applyClip();
     this.updateAnts();
     this.updateFollow();
     this.controls.update();
@@ -710,6 +762,7 @@ export class World3D {
   }
 
   dispose(): void {
+    this.nest3d.dispose();
     this.canvas.removeEventListener('pointerdown', this.onDown);
     this.canvas.removeEventListener('pointermove', this.onMove);
     this.canvas.removeEventListener('pointerup', this.onUp);

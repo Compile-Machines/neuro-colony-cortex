@@ -17,6 +17,7 @@ pub mod learning;
 pub mod rng;
 pub mod sim;
 pub mod supervised;
+pub mod underground;
 pub mod water;
 pub mod world;
 pub mod worldgen;

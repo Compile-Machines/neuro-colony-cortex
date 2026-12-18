@@ -12,6 +12,10 @@ pub trait Controller {
     fn colony_params(&self) -> Option<ColonyParams> {
         None
     }
+    /// Like `compute`, but nothing these ants do is learned from (used for nest workers).
+    fn compute_frozen(&mut self, ants: &mut Ants, rng: &mut Rng) {
+        self.compute(ants, rng);
+    }
     /// Called after ants act, with this tick's events in `ants.events` (learning hook).
     fn learn(&mut self, _ants: &Ants) {}
     /// The neural network this controller runs, if any.

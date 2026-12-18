@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Layers, WorldDrawer } from '../render/worldRenderer';
-import type { EngineInfo } from '../engine/engine';
+import type { EngineInfo, UndergroundFrame } from '../engine/engine';
 import type { FromSimWorker, LiveFrame, RunRequest, SimSpeed, StaticFrame, ToSimWorker } from '../workers/protocol';
 
 /**
@@ -12,6 +12,10 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
   const rendererRef = useRef<WorldDrawer | null>(null);
   const staticRef = useRef<StaticFrame | null>(null);
   const brainRef = useRef<{ draw(f: LiveFrame): void } | null>(null);
+  const nestRef = useRef<{ draw(f: UndergroundFrame): void } | null>(null);
+  /** Every underground event (newest last, capped), collected from every frame, not just the ones React sees. */
+  const nestLogRef = useRef<UndergroundFrame['events']>([]);
+  const [nestLog, setNestLog] = useState<UndergroundFrame['events']>([]);
   const frameRef = useRef<LiveFrame | null>(null);
   const layersRef = useRef<Layers>({ jobRings: true, pheromone: true, scent: false, water: true });
   const lastStats = useRef(0);
@@ -52,10 +56,19 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
         frameRef.current = m;
         rendererRef.current?.draw(m, layersRef.current);
         brainRef.current?.draw(m);
+        if (m.underground) {
+          nestRef.current?.draw(m.underground);
+          const log = nestLogRef.current;
+          // A new world starts a new log.
+          if (log.length && m.underground.events.length && m.underground.events[0].tick < log[log.length - 1].tick) log.length = 0;
+          log.push(...m.underground.events);
+          if (log.length > 300) log.splice(0, log.length - 300);
+        }
         const now = performance.now();
         if (now - lastStats.current > 200 || !m.running) {
           lastStats.current = now;
           setStats(m);
+          setNestLog(nestLogRef.current.slice(-60));
         }
       }
     };
@@ -81,6 +94,11 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     if (b && frameRef.current) b.draw(frameRef.current);
   }, []);
 
+  const attachNest = useCallback((n: { draw(f: UndergroundFrame): void } | null) => {
+    nestRef.current = n;
+    if (n && frameRef.current?.underground) n.draw(frameRef.current.underground);
+  }, []);
+
   const redraw = useCallback(() => {
     if (frameRef.current) rendererRef.current?.draw(frameRef.current, layersRef.current);
   }, []);
@@ -91,6 +109,8 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     info,
     attach,
     attachBrain,
+    attachNest,
+    nestLog,
     layersRef,
     redraw,
     init: (run: RunRequest) => send({ type: 'init', run }),
@@ -103,6 +123,11 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     edit: (tool: number, x: number, y: number, radius: number) => send({ type: 'edit', tool, x, y, radius }),
     removeFraction: (fraction: number) => send({ type: 'removeFraction', fraction }),
     setLearning: (on: boolean, rate: number) => send({ type: 'learning', on, rate }),
+    setUnderground: (workers: number) => {
+      nestLogRef.current = [];
+      setNestLog([]);
+      send({ type: 'underground', workers });
+    },
     getGenome,
   };
 }

@@ -33,6 +33,8 @@ let staticVersion = 0;
 let controllerName = '';
 let learningOn = false;
 let learningRate = 0.002;
+let nestWorkers = 40;
+let nestSeed = 0;
 
 const post = (m: FromSimWorker, t?: Transferable[]) => ctx.postMessage(m, t);
 
@@ -108,6 +110,7 @@ function sendFrame(): void {
     linkData: links.data.slice(),
     antEvents: sim.u8(Field.AntEvents).slice(),
     learning: sim.learningStats(),
+    underground: sim.underground(),
     stats,
     waterInPerSec: inRate,
     waterOutPerSec: outRate,
@@ -183,6 +186,8 @@ function handle(m: ToSimWorker): void {
         brainLabel: m.run.brainLabel,
       });
       if (learningOn) sim.setLearning(true, learningRate);
+      nestSeed = m.run.seed;
+      sim.setUnderground(nestSeed, nestWorkers);
       staticVersion = sim.staticVersion();
       controllerName = sim.controllerName();
       inRate = outRate = prevSourced = prevDrained = 0;
@@ -194,6 +199,11 @@ function handle(m: ToSimWorker): void {
     }
     case 'play':
       start();
+      break;
+    case 'underground':
+      nestWorkers = m.workers;
+      sim?.setUnderground(nestSeed, nestWorkers);
+      sendFrame();
       break;
     case 'pause':
       running = false;

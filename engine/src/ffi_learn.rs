@@ -283,3 +283,82 @@ pub unsafe extern "C" fn evo_free(h: *mut Evolution) {
         drop(unsafe { Box::from_raw(h) });
     }
 }
+
+// ---- Underground nest ----
+
+/// Switch the underground nest on with `workers` nest workers (fresh), or off with 0.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_underground(h: *mut Simulation, seed: u32, workers: u32) {
+    unsafe { &mut *h }.set_underground(seed, workers.min(400) as usize);
+}
+
+/// Underground array ids, mirrored in TypeScript.
+pub mod ug_field {
+    /// u8 per cell: pellets of soil left (0 open, 255 rock)
+    pub const SOIL: u32 = 0;
+    /// u8 per cell: loose pellets lying there
+    pub const LOOSE: u32 = 1;
+    /// f32 per cell
+    pub const PHEROMONE: u32 = 2;
+    /// f32 per column: spoil mound height in pellets
+    pub const MOUND: u32 = 3;
+    pub const ANT_X: u32 = 4;
+    pub const ANT_Y: u32 = 5;
+    pub const ANT_HEADING: u32 = 6;
+    /// u8 per worker: 1 while holding a pellet
+    pub const ANT_CARRYING: u32 = 7;
+    /// u8 per worker (underground::activity)
+    pub const ANT_ACTIVITY: u32 = 8;
+    /// f32 per worker * 6: this tick's outputs (what its brain decided)
+    pub const ANT_OUTPUTS: u32 = 9;
+}
+
+/// Pointer to an underground array, or null when the underground is off.
+///
+/// # Safety
+/// `h` must be a live handle. Valid until the underground is switched off or rebuilt.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ug_ptr(h: *mut Simulation, id: u32) -> *const u8 {
+    let Some(u) = &unsafe { &*h }.underground else { return core::ptr::null() };
+    match id {
+        ug_field::SOIL => u.soil.as_ptr(),
+        ug_field::LOOSE => u.loose.as_ptr(),
+        ug_field::PHEROMONE => u.pheromone.as_ptr().cast(),
+        ug_field::MOUND => u.mound.as_ptr().cast(),
+        ug_field::ANT_X => u.ants.x.as_ptr().cast(),
+        ug_field::ANT_Y => u.ants.y.as_ptr().cast(),
+        ug_field::ANT_HEADING => u.ants.heading.as_ptr().cast(),
+        ug_field::ANT_CARRYING => u.ants.carrying.as_ptr(),
+        ug_field::ANT_ACTIVITY => u.activity.as_ptr(),
+        ug_field::ANT_OUTPUTS => u.ants.outputs.as_ptr().cast(),
+        _ => core::ptr::null(),
+    }
+}
+
+/// Underground layout, stats, activity counts and the events since the last call (drained),
+/// as JSON in OUT. Returns 0 when the underground is off.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
+    let Some(u) = &mut unsafe { &mut *h }.underground else { return 0 };
+    let events = std::mem::take(&mut u.events);
+    let j = serde_json::json!({
+        "width": crate::underground::WIDTH,
+        "height": crate::underground::HEIGHT,
+        "ground": crate::underground::GROUND,
+        "entranceX": u.entrance_x,
+        "workers": u.ants.count,
+        "stats": u.stats,
+        "activity": u.activity_counts(),
+        "activityNames": crate::underground::activity::NAMES,
+        "events": events,
+        "hash": u.hash(),
+    });
+    set_out(j.to_string());
+    1
+}
