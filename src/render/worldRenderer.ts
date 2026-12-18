@@ -1,4 +1,4 @@
-import { Carry, Material } from '../sim/constants';
+import { Carry, Material } from '../engine/constants';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
 
 export const JOB_COLORS = ['#7dd3fc', '#fbbf24', '#fb7185', '#64748b'] as const;

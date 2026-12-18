@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import { JOB_COLORS } from '../render/worldRenderer';
-import { JOB_NAMES, TICKS_PER_SECOND } from '../sim/constants';
-import { DEFAULT_ANTS, MAX_ANTS, MIN_ANTS, type SimSetup } from '../sim/simulation';
-import { WORLD_PRESETS } from '../sim/worldgen';
-import type { SimSpeed } from '../workers/protocol';
+import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
+import type { RunRequest, SimSpeed } from '../workers/protocol';
 import { useSimulation } from './useSimulation';
 import { WorldView } from './WorldView';
+
+const JOB_KEYS = ['jobSearching', 'jobCarrying', 'jobBuilding', 'jobResting'];
 
 const SPEEDS: { label: string; value: SimSpeed }[] = [
   { label: '1x', value: TICKS_PER_SECOND },
@@ -49,9 +49,11 @@ const btn =
 const params = new URLSearchParams(window.location.search);
 const urlPreset = params.get('preset');
 const urlSpeed = Number(params.get('speed'));
+const MIN_ANTS = 50;
+const MAX_ANTS = 1000;
 
 export function App() {
-  const [preset, setPreset] = useState(urlPreset && urlPreset in WORLD_PRESETS ? urlPreset : 'foraging');
+  const [preset, setPreset] = useState(urlPreset ?? 'foraging');
   const [seed, setSeed] = useState(Math.max(0, Math.floor(Number(params.get('seed')) || 1)));
   const [antCount, setAntCount] = useState(
     Math.max(MIN_ANTS, Math.min(MAX_ANTS, Number(params.get('ants')) || DEFAULT_ANTS)),
@@ -60,7 +62,7 @@ export function App() {
   const [layers, setLayers] = useState({ pheromone: true, scent: false, water: true });
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
 
-  const setup = (): SimSetup => ({ world: WORLD_PRESETS[preset].config, seed, antCount, pheromonesEnabled: pheromones });
+  const setup = (): RunRequest => ({ presetId: preset, seed, antCount, pheromonesEnabled: pheromones });
   const sim = useSimulation(setup(), SPEEDS[speedIdx].value, params.get('autoplay') === '1');
   const s = sim.stats;
   const running = s?.running ?? false;
@@ -100,8 +102,8 @@ export function App() {
           <label className="mb-2 flex flex-col gap-1">
             <span className="text-lab-muted">Preset</span>
             <select value={preset} onChange={(e) => setPreset(e.target.value)} className="rounded border border-lab-line bg-lab-bg px-2 py-1.5">
-              {Object.entries(WORLD_PRESETS).map(([k, p]) => (
-                <option key={k} value={k}>{p.label}</option>
+              {(sim.info?.presets ?? []).map((p) => (
+                <option key={p.id} value={p.id}>{p.label}</option>
               ))}
             </select>
           </label>
@@ -169,17 +171,17 @@ export function App() {
           </p>
         </Panel>
         <Panel title="Colony">
-          <Row label="Simulated time" value={s ? `${(s.tick / TICKS_PER_SECOND).toFixed(1)} s` : '-'} />
-          <Row label="Food delivered" value={s?.metrics.foodDelivered ?? '-'} />
-          <Row label="Food picked up" value={s?.metrics.foodPickedUp ?? '-'} />
-          <Row label="Food on ground" value={s?.foodOnGround ?? '-'} />
-          <Row label="Material picked / dropped" value={s ? `${s.metrics.materialPickedUp} / ${s.metrics.materialDropped}` : '-'} />
-          <Row label="Material pushed" value={s?.metrics.materialPushed ?? '-'} />
+          <Row label="Simulated time" value={s ? `${(s.stats.tick / TICKS_PER_SECOND).toFixed(1)} s` : '-'} />
+          <Row label="Food delivered" value={s?.stats.foodDelivered ?? '-'} />
+          <Row label="Food picked up" value={s?.stats.foodPickedUp ?? '-'} />
+          <Row label="Food on ground" value={s?.stats.foodOnGround ?? '-'} />
+          <Row label="Material picked / dropped" value={s ? `${s.stats.materialPickedUp} / ${s.stats.materialDropped}` : '-'} />
+          <Row label="Material pushed" value={s?.stats.materialPushed ?? '-'} />
           <div className="mt-2 border-t border-lab-line pt-2">
             {JOB_NAMES.map((n, j) => (
               <div key={n} className="flex items-center justify-between py-0.5">
                 <span className="flex items-center gap-2"><span className="inline-block size-3 rounded-full" style={{ background: JOB_COLORS[j] }} />{n}</span>
-                <span className="font-mono tabular-nums">{s?.jobs[j] ?? '-'}</span>
+                <span className="font-mono tabular-nums">{s ? s.stats[JOB_KEYS[j]] : '-'}</span>
               </div>
             ))}
           </div>
@@ -187,7 +189,7 @@ export function App() {
         <Panel title="Water">
           <Row label="In per sim second" value={s ? s.waterInPerSec.toFixed(3) : '-'} />
           <Row label="Out per sim second" value={s ? s.waterOutPerSec.toFixed(3) : '-'} />
-          <Row label="Standing water" value={s ? s.waterStored.toFixed(1) : '-'} />
+          <Row label="Standing water" value={s ? s.stats.waterStored.toFixed(1) : '-'} />
         </Panel>
         <Panel title="Run fingerprint">
           <p className="font-mono text-xs break-all">{s?.stateHash ?? '-'}</p>

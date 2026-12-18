@@ -28,6 +28,7 @@ let inRate = 0;
 let outRate = 0;
 let prevSourced = 0;
 let prevDrained = 0;
+let lastStatsTick: number | null = null;
 
 const post = (m: FromSimWorker, t?: Transferable[]) => ctx.postMessage(m, t);
 
@@ -101,8 +102,6 @@ function sendFrame(): void {
   ]);
   lastFrame = performance.now();
 }
-let lastStatsTick: number | null = null;
-
 function loop(): void {
   timer = null;
   if (!running || !sim) return;

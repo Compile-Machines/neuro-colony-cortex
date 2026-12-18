@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WorldRenderer, Layers } from '../render/worldRenderer';
-import type { SimSetup } from '../sim/simulation';
-import type { FromSimWorker, LiveFrame, SimSpeed, ToSimWorker } from '../workers/protocol';
+import type { EngineInfo } from '../engine/engine';
+import type { FromSimWorker, LiveFrame, RunRequest, SimSpeed, ToSimWorker } from '../workers/protocol';
 
 /**
  * Owns the simulation worker. Frames go straight to the canvas renderer (no
  * React re-render per frame); React only receives a throttled copy for text readouts.
  */
-export function useSimulation(initial: SimSetup, initialSpeed: SimSpeed, autoplay: boolean) {
+export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autoplay: boolean) {
   const workerRef = useRef<Worker | null>(null);
   const rendererRef = useRef<WorldRenderer | null>(null);
   const frameRef = useRef<LiveFrame | null>(null);
@@ -15,6 +15,7 @@ export function useSimulation(initial: SimSetup, initialSpeed: SimSpeed, autopla
   const lastStats = useRef(0);
   const [stats, setStats] = useState<LiveFrame | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<EngineInfo | null>(null);
 
   const send = useCallback((m: ToSimWorker) => workerRef.current?.postMessage(m), []);
 
@@ -23,7 +24,8 @@ export function useSimulation(initial: SimSetup, initialSpeed: SimSpeed, autopla
     workerRef.current = worker;
     worker.onmessage = (e: MessageEvent<FromSimWorker>) => {
       const m = e.data;
-      if (m.type === 'static') rendererRef.current?.setStatic(m);
+      if (m.type === 'ready') setInfo(m.info);
+      else if (m.type === 'static') rendererRef.current?.setStatic(m);
       else if (m.type === 'error') setError(m.message);
       else {
         frameRef.current = m;
@@ -36,7 +38,7 @@ export function useSimulation(initial: SimSetup, initialSpeed: SimSpeed, autopla
       }
     };
     worker.onerror = (e) => setError(e.message || 'simulation worker failed');
-    const start: ToSimWorker[] = [{ type: 'speed', speed: initialSpeed }, { type: 'init', setup: initial }];
+    const start: ToSimWorker[] = [{ type: 'speed', speed: initialSpeed }, { type: 'init', run: initial }];
     if (autoplay) start.push({ type: 'play' });
     for (const m of start) worker.postMessage(m);
     return () => worker.terminate();
@@ -50,10 +52,11 @@ export function useSimulation(initial: SimSetup, initialSpeed: SimSpeed, autopla
   return {
     stats,
     error,
+    info,
     rendererRef,
     layersRef,
     redraw,
-    init: (setup: SimSetup) => send({ type: 'init', setup }),
+    init: (run: RunRequest) => send({ type: 'init', run }),
     play: () => send({ type: 'play' }),
     pause: () => send({ type: 'pause' }),
     step: (ticks: number) => send({ type: 'step', ticks }),
