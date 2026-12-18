@@ -2,27 +2,45 @@
 
 A local web app where an ant colony works as one brain. A simplified model, not an exact ant brain.
 
+## Requirements
+
+- Node 20+ and Rust (stable) with the WebAssembly target: `rustup target add wasm32-unknown-unknown`
+- Runs fully offline after `npm install` and the first engine build.
+
 ## Run
 
     npm install
-    npm run dev        # http://localhost:5173
-    npm test           # water, pheromone, ant action and determinism tests
-    npm run build      # type check + production build
+    npm run dev        # builds the engine, then http://localhost:5173
+    npm test           # Rust engine tests + WebAssembly tests
+    npm run build      # engine + type check + production build
 
 URL options: `?preset=stream&seed=7&ants=400&speed=3&autoplay=1`
 (speed index: 0=1x, 1=2x, 2=5x, 3=20x, 4=max)
 
+## Stack, and why
+
+- **Engine: Rust compiled to WebAssembly** (`engine/`). Simulation, and later the
+  neural networks and evolution, are the hot path, so they are compiled code with
+  no garbage collector. Math uses the `libm` crate, so sin/cos/exp give identical
+  bits on every machine and browser: the same seed gives the same result anywhere.
+  A golden fingerprint test proves native Rust and the WebAssembly build match.
+- **Workers:** each Web Worker loads its own engine instance. Nothing is shared
+  between them, so results cannot depend on how many workers run.
+- **Zero-copy:** the page reads grid and ant arrays straight from engine memory.
+- **UI: TypeScript + React + Tailwind** for panels only; the world is drawn on Canvas.
+
 ## Layout
 
-- `src/sim/` simulation core, plain TypeScript, no DOM; runs in workers and in tests
-  - `world.ts` grid as typed arrays; `worldgen.ts` builds a world from a plain-data `WorldConfig`
-  - `water.ts` height-field water: flows downhill, walls stop it, material slows it, gaps leak
-  - `pheromone.ts` trail pheromone and food scent: spread and evaporate
-  - `ants.ts` senses (13 inputs) and actions (6 outputs); `controller.ts` decides outputs
-  - `simulation.ts` one seeded run; `rng.ts` seeded random numbers
-- `src/workers/` the simulation worker and its message protocol
-- `src/render/` Canvas 2D world renderer
-- `src/ui/` React shell
+- `engine/src/` Rust engine
+  - `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data `WorldConfig` (+ presets)
+  - `water.rs` height-field water: flows downhill, walls stop it, material slows it, gaps leak
+  - `field.rs` trail pheromone and food scent: spread and evaporate
+  - `ants.rs` senses (13 inputs) and actions (6 outputs); `controller.rs` decides outputs
+  - `sim.rs` one seeded run; `rng.rs` seeded random numbers; `ffi.rs` the WebAssembly interface
+- `engine/tests/` water, field, ant-action and determinism tests
+- `src/engine/` TypeScript wrapper for the engine and its WebAssembly test
+- `src/workers/` simulation worker and its message protocol
+- `src/render/` Canvas world renderer; `src/ui/` React shell
 
 ## Build stages
 
