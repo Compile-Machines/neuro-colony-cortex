@@ -31,7 +31,9 @@ const COL_IN = new THREE.Color(0x4fa3ff);
 const COL_HID = new THREE.Color(0xc58bff);
 const COL_OUT = new THREE.Color(0xffd27a);
 const JOB = JOB_COLORS.map((c) => new THREE.Color(c));
-const DIM = 0.05;
+const DIM = 0.04;
+/** Overall glow level: points add up where they overlap, so keep each one modest. */
+const GAIN = 0.95;
 
 function hash01(i: number, salt: number): number {
   let h = Math.imul(i ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b);
@@ -43,8 +45,8 @@ function hash01(i: number, salt: number): number {
 
 /** Inside a stylised brain: two lobes and a central band. */
 function inBrain(x: number, y: number, z: number): boolean {
-  const lobe = (cx: number) => ((x - cx) / 5.2) ** 2 + (y / 4.6) ** 2 + (z / 4.2) ** 2 <= 1;
-  const centre = (x / 7) ** 2 + ((y + 0.6) / 3.2) ** 2 + (z / 3.6) ** 2 <= 1;
+  const lobe = (cx: number) => ((x - cx) / 4.6) ** 2 + (y / 4.4) ** 2 + (z / 4.0) ** 2 <= 1;
+  const centre = (x / 6.2) ** 2 + ((y + 0.8) / 2.3) ** 2 + (z / 3.0) ** 2 <= 1;
   return lobe(-4.6) || lobe(4.6) || centre;
 }
 
@@ -120,6 +122,8 @@ export class Brain3D {
   private camGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private raycaster = new THREE.Raycaster();
   private downAt: { x: number; y: number } | null = null;
+  private homeDist = 30;
+  private placed = false;
 
   constructor(private canvas: HTMLCanvasElement, private events: BrainEvents = {}) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -131,7 +135,7 @@ export class Brain3D {
     this.controls.autoRotate = true;
     this.controls.autoRotateSpeed = 0.35;
     this.controls.minDistance = 1;
-    this.controls.maxDistance = 80;
+    this.controls.maxDistance = 120;
     this.controls.addEventListener('start', () => {
       this.controls.autoRotate = false;
       this.camGoal = null;
@@ -156,7 +160,7 @@ export class Brain3D {
     this.pulsePos = new THREE.BufferAttribute(new Float32Array(MAX_PULSES * 3), 3);
     this.pulsePos.setUsage(THREE.DynamicDrawUsage);
     pg.setAttribute('position', this.pulsePos);
-    pg.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_PULSES).fill(1.6), 1));
+    pg.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_PULSES).fill(0.7), 1));
     pg.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(MAX_PULSES * 3).fill(1), 3));
     pg.setDrawRange(0, 0);
     this.pulses = new THREE.Points(pg, pointsMaterial());
@@ -185,6 +189,13 @@ export class Brain3D {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    // Distance that fits the whole brain (about 22 x 11 units) in the panel.
+    const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    this.homeDist = Math.max(12 / (half * this.camera.aspect), 7 / half);
+    if (!this.placed) {
+      this.camera.position.set(0, this.homeDist * 0.15, this.homeDist);
+      this.placed = true;
+    }
     for (const p of [this.points, this.pulses]) {
       if (p) (p.material as THREE.ShaderMaterial).uniforms.uScale.value = h * 0.9;
     }
@@ -238,7 +249,7 @@ export class Brain3D {
         const v = local[j].clone().applyQuaternion(rot).add(c);
         const i = a * PER_ANT + j;
         pos.set([v.x, v.y, v.z], i * 3);
-        size[i] = j === PER_ANT - 1 ? 0.9 : 0.32;
+        size[i] = j === PER_ANT - 1 ? 0.55 : 0.22;
       }
     }
     const g = new THREE.BufferGeometry();
@@ -273,15 +284,16 @@ export class Brain3D {
       const dir = new THREE.Vector3().subVectors(pb, pa);
       const len = dir.length();
       if (len < 1e-4) continue;
-      const thick = 0.012 + 0.05 * Math.min(1, Math.log1p(uses) / 5);
+      const thick = 0.006 + 0.035 * Math.min(1, Math.log1p(uses) / 5);
       t.position.copy(pa);
       t.quaternion.setFromUnitVectors(this.up, dir.divideScalar(len));
       t.scale.set(thick, len, thick);
       t.updateMatrix();
       this.links.setMatrixAt(shown, t.matrix);
       const sig = Math.min(1, sab + sba);
-      const base = 0.08 * strength;
-      c.setRGB(base + sig * 0.55, base + sig * 0.75, base * 1.4 + sig);
+      // Idle connections are faint; a connection carrying a spike right now lights up.
+      const base = 0.035 * strength;
+      c.setRGB(base + sig * 0.45, base + sig * 0.7, base * 1.5 + sig);
       this.links.setColorAt(shown, c);
       shown++;
       if (sab > 0) this.spawn(a, b, now);
@@ -306,7 +318,7 @@ export class Brain3D {
     if (!f || !col) return;
     const ca = col.array as Float32Array;
     const set = (i: number, base: THREE.Color, v: number) => {
-      const b = DIM + (1 - DIM) * Math.min(1, v);
+      const b = (DIM + (1 - DIM) * Math.min(1, v)) * GAIN;
       ca[i * 3] = base.r * b;
       ca[i * 3 + 1] = base.g * b;
       ca[i * 3 + 2] = base.b * b;
@@ -386,7 +398,7 @@ export class Brain3D {
 
   /** Back to the whole brain. */
   resetView(): void {
-    this.camGoal = { pos: new THREE.Vector3(0, 4, 26), target: new THREE.Vector3() };
+    this.camGoal = { pos: new THREE.Vector3(0, this.homeDist * 0.15, this.homeDist), target: new THREE.Vector3() };
   }
 
   private onDown = (e: PointerEvent): void => {

@@ -83,6 +83,8 @@ function sendFrame(): void {
   const msg: LiveFrame = {
     type: 'frame',
     running,
+    width: sim.width,
+    height: sim.height,
     water: sim.f32(Field.Water).slice(),
     pheromone: sim.f32(Field.Pheromone).slice(),
     scent: sim.f32(Field.Scent).slice(),

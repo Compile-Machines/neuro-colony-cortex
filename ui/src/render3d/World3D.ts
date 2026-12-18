@@ -133,9 +133,10 @@ export class World3D {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.85;
 
     this.scene.background = skyTexture();
-    this.scene.fog = new THREE.Fog(0xe4ebef, 140, 420);
+    this.scene.fog = new THREE.Fog(0xdfe8ee, 180, 520);
     this.scene.add(new THREE.HemisphereLight(0xd6e8ff, 0x8a7354, 1.5));
     const sun = new THREE.DirectionalLight(0xfff3e0, 2.6);
     sun.castShadow = true;
@@ -154,7 +155,7 @@ export class World3D {
     this.controls.enableDamping = true;
     this.controls.maxPolarAngle = 1.45;
     this.controls.minDistance = 2;
-    this.controls.maxDistance = 320;
+    this.controls.maxDistance = 170;
 
     const antGeo = createAntGeometry();
     this.gaitAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ANTS), 1);
@@ -243,7 +244,7 @@ export class World3D {
     tg.computeVertexNormals();
     this.baseColors = new Float32Array(n * 3);
     const span = hi - lo || 1;
-    const soilLo = new THREE.Color(0xb39a77), soilHi = new THREE.Color(0xeadfc6), nestC = new THREE.Color(0x7a5a3c), c = new THREE.Color();
+    const soilLo = new THREE.Color(0x8f7553), soilHi = new THREE.Color(0xcdb994), nestC = new THREE.Color(0x7a5a3c), c = new THREE.Color();
     for (let i = 0; i < n; i++) {
       c.copy(soilLo).lerp(soilHi, (s.elevation[i] - lo) / span);
       if (s.nest[i]) c.lerp(nestC, 0.65);
@@ -328,7 +329,7 @@ export class World3D {
       if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
     });
     this.scenery.clear();
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ color: 0xd8ccb2, roughness: 1 }));
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ color: 0xbfae8c, roughness: 1 }));
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(W / 2, -0.4, H / 2);
     ground.receiveShadow = true;
@@ -338,15 +339,15 @@ export class World3D {
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6e4b2e, roughness: 1 });
     const leafMat = [0xf1ead2, 0xe4dbc0, 0x8fbf6a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 }));
     const cx = W / 2, cz = H / 2;
-    const rx = W / 2 + 18, rz = H / 2 + 18;
-    // Hills in a ring beyond the map.
-    for (let k = 0; k < 18; k++) {
-      const a = (k / 18) * Math.PI * 2 + hash01(k, 31) * 0.3;
-      const r = 1.25 + hash01(k, 32) * 0.5;
+    // Rolling hills on the horizon, well beyond the map and the camera's reach.
+    const ring = Math.max(W, H) * 1.9;
+    for (let k = 0; k < 22; k++) {
+      const a = (k / 22) * Math.PI * 2 + hash01(k, 31) * 0.25;
+      const r = ring * (1 + hash01(k, 32) * 0.35);
       const hill = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), hillMat[k % 3]);
-      const s = 22 + hash01(k, 33) * 26;
-      hill.scale.set(s * 1.6, s * (0.35 + hash01(k, 34) * 0.25), s);
-      hill.position.set(cx + Math.cos(a) * rx * r, -2, cz + Math.sin(a) * rz * r);
+      const s = 40 + hash01(k, 33) * 40;
+      hill.scale.set(s * 1.7, s * (0.28 + hash01(k, 34) * 0.2), s);
+      hill.position.set(cx + Math.cos(a) * r, -3, cz + Math.sin(a) * r);
       hill.rotation.y = a;
       hill.receiveShadow = true;
       this.scenery.add(hill);

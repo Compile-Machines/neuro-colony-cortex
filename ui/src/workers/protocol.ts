@@ -36,6 +36,9 @@ export interface StaticFrame {
 export interface LiveFrame {
   type: 'frame';
   running: boolean;
+  /** World size in cells. */
+  width: number;
+  height: number;
   water: Float32Array;
   pheromone: Float32Array;
   scent: Float32Array;
