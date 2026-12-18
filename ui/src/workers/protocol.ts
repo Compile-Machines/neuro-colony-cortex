@@ -1,4 +1,4 @@
-import type { EngineInfo, WorldConfig } from '../engine/engine';
+import type { ControllerKind, EngineInfo, LearningStats, WorldConfig } from '../engine/engine';
 
 /** Speed in simulated ticks per real second; 'max' runs as fast as the CPU allows. */
 export type SimSpeed = number | 'max';
@@ -10,7 +10,10 @@ export interface RunRequest {
   seed: number;
   antCount: number;
   pheromonesEnabled: boolean;
-  controller?: 'neural' | 'random';
+  controller?: ControllerKind;
+  /** A trained brain to run instead of the untrained one for this seed. */
+  genome?: number[];
+  brainLabel?: string;
 }
 
 export type ToSimWorker =
@@ -21,7 +24,10 @@ export type ToSimWorker =
   | { type: 'speed'; speed: SimSpeed }
   | { type: 'signals'; pheromones: boolean; antSignals: boolean; colonySignal: boolean }
   | { type: 'edit'; tool: number; x: number; y: number; radius: number }
-  | { type: 'removeFraction'; fraction: number };
+  | { type: 'removeFraction'; fraction: number }
+  /** Learning during life (reinforcement learning). Stays set across new worlds. */
+  | { type: 'learning'; on: boolean; rate: number }
+  | { type: 'getGenome'; requestId: number };
 
 /** Parts of the world that never change during a run; sent once. */
 export interface StaticFrame {
@@ -61,6 +67,9 @@ export interface LiveFrame {
   /** Colony connections: (a, b) pairs and (strength, uses, signal a->b, signal b->a). */
   linkPairs: Uint32Array;
   linkData: Float32Array;
+  /** What happened to each ant this tick (bit flags, see AntEvent). */
+  antEvents: Uint8Array;
+  learning: LearningStats;
   /** Engine stats by name (engine/src/sim.rs STAT_FIELDS). */
   stats: Record<string, number>;
   /** Smoothed water in/out per simulated second. */
@@ -76,4 +85,5 @@ export type FromSimWorker =
   | { type: 'ready'; info: EngineInfo }
   | StaticFrame
   | LiveFrame
+  | { type: 'genome'; requestId: number; genome: Float32Array | null; label: string }
   | { type: 'error'; message: string };

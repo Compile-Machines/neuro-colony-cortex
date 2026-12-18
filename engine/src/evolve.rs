@@ -100,6 +100,7 @@ pub fn evaluate(cfg: &EvolveConfig, genome: &[f32], world_seed: u32) -> EvalResu
         pheromones_enabled: true,
         controller: ControllerKind::Neural,
         genome: Some(genome.to_vec()),
+        brain_label: None,
     };
     let mut sim = Simulation::new(&setup);
     let n = sim.ants.count;

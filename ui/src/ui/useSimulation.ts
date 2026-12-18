@@ -20,6 +20,18 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
   const [info, setInfo] = useState<EngineInfo | null>(null);
 
   const send = useCallback((m: ToSimWorker) => workerRef.current?.postMessage(m), []);
+  const genomeWaiters = useRef(new Map<number, (g: Float32Array | null) => void>());
+  const nextRequest = useRef(1);
+  /** The live colony brain's current genes (includes anything learned during life). */
+  const getGenome = useCallback(
+    () =>
+      new Promise<Float32Array | null>((resolve) => {
+        const id = nextRequest.current++;
+        genomeWaiters.current.set(id, resolve);
+        send({ type: 'getGenome', requestId: id });
+      }),
+    [send],
+  );
 
   useEffect(() => {
     const worker = new Worker(new URL('../workers/sim.worker.ts', import.meta.url), { type: 'module' });
@@ -32,6 +44,10 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
         rendererRef.current?.setStatic(m);
       }
       else if (m.type === 'error') setError(m.message);
+      else if (m.type === 'genome') {
+        genomeWaiters.current.get(m.requestId)?.(m.genome);
+        genomeWaiters.current.delete(m.requestId);
+      }
       else {
         frameRef.current = m;
         rendererRef.current?.draw(m, layersRef.current);
@@ -86,5 +102,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
       send({ type: 'signals', pheromones, antSignals, colonySignal }),
     edit: (tool: number, x: number, y: number, radius: number) => send({ type: 'edit', tool, x, y, radius }),
     removeFraction: (fraction: number) => send({ type: 'removeFraction', fraction }),
+    setLearning: (on: boolean, rate: number) => send({ type: 'learning', on, rate }),
+    getGenome,
   };
 }

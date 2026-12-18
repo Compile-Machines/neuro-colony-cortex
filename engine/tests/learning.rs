@@ -44,7 +44,7 @@ fn supervised_pretraining_imitates_and_forages() {
 
 /// Deliveries and pickups in the last `tail` ticks of a life, with or without learning.
 fn live(genome: &[f32], learn: bool, seed: u32, ticks: u32, tail: u32) -> (u32, u32) {
-    let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 150, seed, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(genome.to_vec()) };
+    let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 150, seed, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(genome.to_vec()), brain_label: None };
     let mut sim = Simulation::new(&setup);
     if learn {
         let n = sim.ants.count;
@@ -126,7 +126,7 @@ fn evolution_is_identical_for_any_worker_count() {
 fn learning_during_life_is_deterministic() {
     let g = untrained();
     let run = || {
-        let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 60, seed: 5, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(g.clone()) };
+        let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 60, seed: 5, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(g.clone()), brain_label: None };
         let mut sim = Simulation::new(&setup);
         let n = sim.ants.count;
         sim.controller.as_neural().unwrap().learner = Some(OnlineLearner::new(n, Rewards::foraging(), RlParams::default()));

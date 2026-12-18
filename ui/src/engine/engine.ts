@@ -27,6 +27,8 @@ export interface SimSetup {
   controller?: ControllerKind;
   /** Trained weights; omit for an untrained brain with random weights from the seed. */
   genome?: number[];
+  /** Name shown for a loaded brain, e.g. "pretrained (supervised)". */
+  brainLabel?: string;
 }
 
 export type ControllerKind = 'neural' | 'random' | 'instinct';
@@ -91,7 +93,8 @@ export interface PretrainReport {
 export interface EvolveConfig {
   seed: number;
   world: WorldConfig;
-  rewards: Rewards;
+  /** Omit for the foraging rewards. */
+  rewards?: Rewards;
   population: number;
   elite: number;
   tournament: number;

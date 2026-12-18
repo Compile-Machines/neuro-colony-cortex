@@ -91,7 +91,7 @@ fn spikes_travel_along_links_only_when_ant_signals_are_on() {
 }
 
 fn setup(seed: u32) -> SimSetup {
-    SimSetup { world: WorldConfig::foraging(), ant_count: 200, seed, pheromones_enabled: true, controller: ControllerKind::Neural, genome: None }
+    SimSetup { world: WorldConfig::foraging(), ant_count: 200, seed, pheromones_enabled: true, controller: ControllerKind::Neural, genome: None, brain_label: None }
 }
 
 #[test]

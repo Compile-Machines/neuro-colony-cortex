@@ -31,6 +31,8 @@ let prevDrained = 0;
 let lastStatsTick: number | null = null;
 let staticVersion = 0;
 let controllerName = '';
+let learningOn = false;
+let learningRate = 0.002;
 
 const post = (m: FromSimWorker, t?: Transferable[]) => ctx.postMessage(m, t);
 
@@ -104,6 +106,8 @@ function sendFrame(): void {
     fired: sim.u8(Field.ColonyFired).slice(),
     linkPairs: links.pairs.slice(),
     linkData: links.data.slice(),
+    antEvents: sim.u8(Field.AntEvents).slice(),
+    learning: sim.learningStats(),
     stats,
     waterInPerSec: inRate,
     waterOutPerSec: outRate,
@@ -116,7 +120,7 @@ function sendFrame(): void {
     msg.materialType.buffer, msg.materialCount.buffer, msg.antX.buffer, msg.antY.buffer,
     msg.antHeading.buffer, msg.antJob.buffer, msg.antCarry.buffer, msg.antAlive.buffer,
     msg.antInputs.buffer, msg.antHidden.buffer, msg.antOutputs.buffer, msg.potential.buffer,
-    msg.fired.buffer, msg.linkPairs.buffer, msg.linkData.buffer,
+    msg.fired.buffer, msg.linkPairs.buffer, msg.linkData.buffer, msg.antEvents.buffer,
   ]);
   lastFrame = performance.now();
 }
@@ -175,7 +179,10 @@ function handle(m: ToSimWorker): void {
         seed: m.run.seed,
         pheromonesEnabled: m.run.pheromonesEnabled,
         controller: m.run.controller ?? 'neural',
+        genome: m.run.genome,
+        brainLabel: m.run.brainLabel,
       });
+      if (learningOn) sim.setLearning(true, learningRate);
       staticVersion = sim.staticVersion();
       controllerName = sim.controllerName();
       inRate = outRate = prevSourced = prevDrained = 0;
@@ -211,6 +218,15 @@ function handle(m: ToSimWorker): void {
     case 'removeFraction':
       sim?.removeFraction(m.fraction);
       if (!running) sendFrame();
+      break;
+    case 'learning':
+      learningOn = m.on;
+      learningRate = m.rate;
+      sim?.setLearning(m.on, m.rate);
+      if (!running) sendFrame();
+      break;
+    case 'getGenome':
+      post({ type: 'genome', requestId: m.requestId, genome: sim?.genome() ?? null, label: controllerName });
       break;
   }
 }

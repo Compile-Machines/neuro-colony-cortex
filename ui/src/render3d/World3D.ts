@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Carry, Material } from '../engine/constants';
 import { JOB_COLORS, type Layers } from '../render/worldRenderer';
+import { AntEvent } from '../engine/engine';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
 import { createAntGeometry, createAntMaterial } from './antModel';
 
@@ -13,6 +14,12 @@ const MAX_ANTS = 1000;
 const GAIT_PER_CELL = 12;
 
 const JOB_RGB = JOB_COLORS.map((c) => new THREE.Color(c));
+/** Ring flash on real reward events: green = rewarded (picked up or delivered food), red = penalised (dropped food outside the nest). */
+const REWARD_RGB = new THREE.Color(0x4ade80);
+const PENALTY_RGB = new THREE.Color(0xf87171);
+const FLASH_MS = 600;
+const EV_GOOD = AntEvent.FoodPicked | AntEvent.FoodDelivered;
+const EV_BAD = AntEvent.FoodDropped;
 
 /** Deterministic per-cell jitter so objects don't all face the same way. */
 function hash01(i: number, salt: number): number {
@@ -97,6 +104,8 @@ export class World3D {
   private gaitAttr: THREE.InstancedBufferAttribute;
   /** Coloured ring under each ant showing its current job. */
   private jobRings: THREE.InstancedMesh;
+  private flashUntil = new Float64Array(1000);
+  private flashGood = new Uint8Array(1000);
   private carried: Record<number, THREE.InstancedMesh> = {};
 
   // Interpolation state.
@@ -492,7 +501,18 @@ export class World3D {
     this.frameAt = now;
     this.frame = f;
 
-    for (let a = 0; a < count; a++) this.jobRings.setColorAt(a, JOB_RGB[f.antJob[a]] ?? JOB_RGB[0]);
+    for (let a = 0; a < count; a++) {
+      const ev = f.antEvents[a];
+      if (ev & EV_GOOD) {
+        this.flashUntil[a] = now + FLASH_MS;
+        this.flashGood[a] = 1;
+      } else if (ev & EV_BAD) {
+        this.flashUntil[a] = now + FLASH_MS;
+        this.flashGood[a] = 0;
+      }
+      const flash = this.flashUntil[a] > now;
+      this.jobRings.setColorAt(a, flash ? (this.flashGood[a] ? REWARD_RGB : PENALTY_RGB) : (JOB_RGB[f.antJob[a]] ?? JOB_RGB[0]));
+    }
     if (this.jobRings.instanceColor) this.jobRings.instanceColor.needsUpdate = true;
     this.jobRings.visible = layers.jobRings;
   }

@@ -146,6 +146,7 @@ pub fn collect(brain: &Brain, world: &WorldConfig, ants: usize, ticks: u32, seed
         pheromones_enabled: true,
         controller: ControllerKind::Random,
         genome: None,
+        brain_label: None,
     };
     let mut sim = Simulation::new(&setup);
     let n = sim.ants.count;

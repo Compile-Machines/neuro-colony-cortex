@@ -32,6 +32,9 @@ pub struct SimSetup {
     /// Trained weights to load; if absent, an untrained brain with random weights from the seed.
     #[serde(default)]
     pub genome: Option<Vec<f32>>,
+    /// Shown as the controller name when `genome` is given (e.g. "pretrained").
+    #[serde(default)]
+    pub brain_label: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -81,10 +84,10 @@ impl Simulation {
             ControllerKind::Instinct => Box::new(crate::instinct::InstinctController),
             ControllerKind::Neural => {
                 let (brain, label) = match setup.genome.clone().and_then(Brain::from_genome) {
-                    Some(b) => (b, "neural network (loaded weights)"),
+                    Some(b) => (b, setup.brain_label.clone().unwrap_or_else(|| "neural network (loaded weights)".into())),
                     None => (
                         Brain::random(&mut Rng::new(derive_seed(setup.seed, &[3]))),
-                        "neural network (untrained, random weights)",
+                        "neural network (untrained, random weights)".into(),
                     ),
                 };
                 Box::new(NeuralController::new(brain, label))
