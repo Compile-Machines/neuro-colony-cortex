@@ -75,6 +75,8 @@ pub struct Simulation {
     pub last_sourced: f64,
     pub last_drained: f64,
     pub stats: [f64; STAT_FIELDS.len()],
+    /// The nest underground, if switched on (off by default; it does not change the surface).
+    pub underground: Option<crate::underground::Underground>,
 }
 
 impl Simulation {
@@ -118,6 +120,7 @@ impl Simulation {
             last_sourced: 0.0,
             last_drained: 0.0,
             stats: [0.0; STAT_FIELDS.len()],
+            underground: None,
         }
     }
 
@@ -152,7 +155,23 @@ impl Simulation {
         self.metrics.water_evaporated += ws.evaporated;
         self.last_sourced = ws.sourced;
         self.last_drained = ws.drained;
+        if let Some(u) = &mut self.underground {
+            // Nest workers feel the same colony signal as the foragers (its average).
+            let (mut sum, mut n) = (0.0f32, 0u32);
+            for a in 0..self.ants.count {
+                if self.ants.alive[a] != 0 {
+                    sum += self.ants.colony_signal[a];
+                    n += 1;
+                }
+            }
+            u.step(ctrl, if n > 0 { sum / n as f32 } else { 0.0 });
+        }
         self.tick += 1;
+    }
+
+    /// Switch the underground nest on (fresh, with `workers` nest workers) or off (0).
+    pub fn set_underground(&mut self, seed: u32, workers: usize) {
+        self.underground = (workers > 0).then(|| crate::underground::Underground::new(crate::rng::derive_seed(seed, &[40]), workers));
     }
 
     /// Food grows back around its patches, never past a patch's starting amount.

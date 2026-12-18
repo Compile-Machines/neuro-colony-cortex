@@ -297,6 +297,12 @@ impl Controller for NeuralController {
         }
     }
 
+    fn compute_frozen(&mut self, ants: &mut Ants, rng: &mut Rng) {
+        let learner = self.learner.take();
+        self.compute(ants, rng);
+        self.learner = learner;
+    }
+
     fn learn(&mut self, ants: &Ants) {
         if let Some(l) = &mut self.learner {
             l.apply(ants, &mut self.brain);
