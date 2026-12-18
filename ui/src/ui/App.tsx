@@ -39,6 +39,9 @@ const TOOLS: { value: ToolId; label: string; title: string; engine?: number }[] 
 const params = new URLSearchParams(window.location.search);
 const urlSpeed = Number(params.get('speed'));
 const MIN_ANTS = 50;
+const LEFT_MIN = 180, LEFT_MAX = 520, RIGHT_MIN = 260, RIGHT_MAX = 700;
+/** Width of a divider column, and the page padding (p-2). */
+const DIVIDER = 10, PAD = 8;
 const MAX_ANTS = 1000;
 
 export function App() {
@@ -61,15 +64,27 @@ export function App() {
   const [removePct, setRemovePct] = useState(30);
   const [selected, setSelected] = useState<number | null>(params.get('ant') !== null ? Number(params.get('ant')) : null);
   const [follow, setFollow] = useState(params.get('follow') === '1');
-  /** Share of the centre given to the world view (the brain view gets the rest). Remembered. */
-  const [split, setSplitState] = useState(() => {
-    const v = Number(localStorage.getItem('split'));
-    return v >= 0.2 && v <= 0.8 ? v : 0.5;
+  /** Panel sizes, all adjustable with the dividers and remembered: left and right panel widths
+   *  in pixels, and the share of the centre given to the world view (the brain gets the rest). */
+  const [layout, setLayoutState] = useState(() => {
+    const d = { left: 250, right: 330, split: 0.5 };
+    try {
+      const v = JSON.parse(localStorage.getItem('layout') ?? '{}');
+      return {
+        left: v.left >= LEFT_MIN && v.left <= LEFT_MAX ? v.left : d.left,
+        right: v.right >= RIGHT_MIN && v.right <= RIGHT_MAX ? v.right : d.right,
+        split: v.split >= 0.2 && v.split <= 0.8 ? v.split : d.split,
+      };
+    } catch {
+      return d;
+    }
   });
-  const setSplit = (v: number) => {
-    setSplitState(v);
-    localStorage.setItem('split', String(v));
-  };
+  const setLayout = (k: 'left' | 'right' | 'split', v: number) =>
+    setLayoutState((l) => {
+      const next = { ...l, [k]: v };
+      localStorage.setItem('layout', JSON.stringify(next));
+      return next;
+    });
 
   const setup = (kind = brain, b = loaded): RunRequest => ({
     presetId: preset,
@@ -145,9 +160,12 @@ export function App() {
   const neurons = alive * 32;
 
   return (
-    <div className="grid h-full grid-cols-[250px_1fr_330px] grid-rows-[auto_1fr_auto] gap-2 p-2">
+    <div
+      className="grid h-full grid-rows-[auto_1fr_auto] gap-y-2 p-2"
+      style={{ gridTemplateColumns: `${layout.left}px ${DIVIDER}px minmax(0, 1fr) ${DIVIDER}px ${layout.right}px` }}
+    >
       {/* Top: goal and current lesson */}
-      <header className="col-span-3 flex flex-wrap items-center gap-4 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
+      <header className="col-span-full flex flex-wrap items-center gap-4 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">Neuro Colony Cortex</h1>
           <p className="text-xs text-lab-muted">A simplified model of a colony as one brain. Not an exact ant brain.</p>
@@ -241,9 +259,19 @@ export function App() {
           <Toggle label="Water" checked={layers.water} onChange={(v) => setLayer('water', v)} />
         </Panel>
       </aside>
+      <Splitter
+        label="Resize left panel"
+        value={layout.left}
+        min={LEFT_MIN}
+        max={LEFT_MAX}
+        step={10}
+        reset={250}
+        onChange={(v) => setLayout('left', v)}
+        fromPointer={(x, box) => x - box.left - PAD - DIVIDER / 2}
+      />
 
       {/* Center: colony world and brain side by side */}
-      <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${split}fr) 12px minmax(0, ${1 - split}fr)` }}>
+      <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${layout.split}fr) ${DIVIDER}px minmax(0, ${1 - layout.split}fr)` }}>
         <div className="relative min-h-0 overflow-hidden rounded-md border border-lab-line bg-black">
           {view === '3d' ? (
             <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
@@ -278,7 +306,16 @@ export function App() {
           )}
         </div>
 
-        <Splitter value={split} onChange={setSplit} label="Resize world and brain views" />
+        <Splitter
+          label="Resize world and brain views"
+          value={layout.split}
+          min={0.2}
+          max={0.8}
+          step={0.02}
+          reset={0.5}
+          onChange={(v) => setLayout('split', v)}
+          fromPointer={(x, box) => (x - box.left) / box.width}
+        />
         <div className="relative min-h-0 overflow-hidden rounded-md border border-lab-line bg-black">
           <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
           <div className="pointer-events-none absolute top-2 left-3 text-xs text-lab-muted">
@@ -307,6 +344,16 @@ export function App() {
         </div>
       </main>
 
+      <Splitter
+        label="Resize right panel"
+        value={layout.right}
+        min={RIGHT_MIN}
+        max={RIGHT_MAX}
+        step={10}
+        reset={330}
+        onChange={(v) => setLayout('right', v)}
+        fromPointer={(x, box) => box.right - PAD - DIVIDER / 2 - x}
+      />
       {/* Right: controller, ant inspector, readouts */}
       <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto">
         <Panel title="Ant brains">
@@ -369,7 +416,7 @@ export function App() {
       </aside>
 
       {/* Bottom: playback */}
-      <footer className="col-span-3 flex flex-wrap items-center gap-2 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
+      <footer className="col-span-full flex flex-wrap items-center gap-2 rounded-md border border-lab-line bg-lab-panel px-4 py-2">
         <button className={`${btn} min-w-20`} onClick={() => (running ? sim.pause() : sim.play())}>{running ? 'Pause' : 'Play'}</button>
         <button className={btn} disabled={running} onClick={() => sim.step(1)}>Step 1</button>
         <button className={btn} disabled={running} onClick={() => sim.step(TICKS_PER_SECOND)}>Step 1 s</button>

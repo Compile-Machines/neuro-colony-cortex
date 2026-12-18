@@ -246,11 +246,17 @@ export class Brain3D {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    this.homeDist = Math.max(11.5 / (half * this.camera.aspect), 6.5 / half);
+    const fit = Math.max(11.5 / (half * this.camera.aspect), 6.5 / half);
     if (!this.placed) {
-      this.camera.position.set(0, this.homeDist * 0.12, this.homeDist);
+      this.camera.position.set(0, fit * 0.12, fit);
       this.placed = true;
+    } else if (fit !== this.homeDist) {
+      // Resized (e.g. a divider dragged): keep the brain in view at the same relative zoom and angle.
+      const target = this.controls.target;
+      this.camera.position.sub(target).multiplyScalar(fit / this.homeDist).add(target);
+      if (this.camGoal) this.camGoal.pos.sub(this.camGoal.target).multiplyScalar(fit / this.homeDist).add(this.camGoal.target);
     }
+    this.homeDist = fit;
     for (const p of [this.points, this.pulses]) if (p) (p.material as THREE.ShaderMaterial).uniforms.uScale.value = h;
   }
 
