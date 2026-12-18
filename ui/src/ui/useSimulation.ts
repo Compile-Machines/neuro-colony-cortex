@@ -74,6 +74,9 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     pause: () => send({ type: 'pause' }),
     step: (ticks: number) => send({ type: 'step', ticks }),
     setSpeed: (speed: SimSpeed) => send({ type: 'speed', speed }),
-    setPheromones: (enabled: boolean) => send({ type: 'pheromones', enabled }),
+    setSignals: (pheromones: boolean, antSignals: boolean, colonySignal: boolean) =>
+      send({ type: 'signals', pheromones, antSignals, colonySignal }),
+    edit: (tool: number, x: number, y: number, radius: number) => send({ type: 'edit', tool, x, y, radius }),
+    removeFraction: (fraction: number) => send({ type: 'removeFraction', fraction }),
   };
 }

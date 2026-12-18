@@ -29,6 +29,8 @@ let outRate = 0;
 let prevSourced = 0;
 let prevDrained = 0;
 let lastStatsTick: number | null = null;
+let staticVersion = 0;
+let controllerName = '';
 
 const post = (m: FromSimWorker, t?: Transferable[]) => ctx.postMessage(m, t);
 
@@ -60,7 +62,12 @@ function sendStatic(): void {
 
 function sendFrame(): void {
   if (!sim) return;
+  if (sim.staticVersion() !== staticVersion) {
+    staticVersion = sim.staticVersion();
+    sendStatic();
+  }
   const stats = sim.stats();
+  const links = sim.links();
   // Water rates per simulated second, smoothed between frames.
   const ticks = Math.max(1, stats.tick - (lastStatsTick ?? stats.tick - 1));
   const inNow = ((stats.waterSourced - prevSourced) / ticks) * TICKS_PER_SECOND;
@@ -88,17 +95,26 @@ function sendFrame(): void {
     antJob: sim.u8(Field.AntJob).slice(),
     antCarry: sim.u8(Field.AntCarrying).slice(),
     antAlive: sim.u8(Field.AntAlive).slice(),
+    antInputs: sim.f32(Field.AntInputs).slice(),
+    antHidden: sim.f32(Field.AntHidden).slice(),
+    antOutputs: sim.f32(Field.AntOutputs).slice(),
+    potential: sim.f32(Field.ColonyPotential).slice(),
+    fired: sim.u8(Field.ColonyFired).slice(),
+    linkPairs: links.pairs.slice(),
+    linkData: links.data.slice(),
     stats,
     waterInPerSec: inRate,
     waterOutPerSec: outRate,
     measuredTicksPerSec: measuredTps,
-    controller: 'random (no brain)',
+    controller: controllerName,
     stateHash: sim.hash(),
   };
   post(msg, [
     msg.water.buffer, msg.pheromone.buffer, msg.scent.buffer, msg.food.buffer,
     msg.materialType.buffer, msg.materialCount.buffer, msg.antX.buffer, msg.antY.buffer,
     msg.antHeading.buffer, msg.antJob.buffer, msg.antCarry.buffer, msg.antAlive.buffer,
+    msg.antInputs.buffer, msg.antHidden.buffer, msg.antOutputs.buffer, msg.potential.buffer,
+    msg.fired.buffer, msg.linkPairs.buffer, msg.linkData.buffer,
   ]);
   lastFrame = performance.now();
 }
@@ -151,7 +167,15 @@ function handle(m: ToSimWorker): void {
       const preset = engine.info.presets.find((p) => p.id === m.run.presetId);
       const world = m.run.world ?? preset?.config;
       if (!world) throw new Error(`unknown world preset "${m.run.presetId}"`);
-      sim = engine.createSim({ world, antCount: m.run.antCount, seed: m.run.seed, pheromonesEnabled: m.run.pheromonesEnabled });
+      sim = engine.createSim({
+        world,
+        antCount: m.run.antCount,
+        seed: m.run.seed,
+        pheromonesEnabled: m.run.pheromonesEnabled,
+        controller: m.run.controller ?? 'neural',
+      });
+      staticVersion = sim.staticVersion();
+      controllerName = sim.controllerName();
       inRate = outRate = prevSourced = prevDrained = 0;
       lastStatsTick = null;
       measuredTps = 0;
@@ -175,8 +199,16 @@ function handle(m: ToSimWorker): void {
     case 'speed':
       speed = m.speed;
       break;
-    case 'pheromones':
-      sim?.setPheromones(m.enabled);
+    case 'signals':
+      sim?.setSignals(m.pheromones, m.antSignals, m.colonySignal);
+      break;
+    case 'edit':
+      sim?.edit(m.tool, m.x, m.y, m.radius);
+      if (!running) sendFrame();
+      break;
+    case 'removeFraction':
+      sim?.removeFraction(m.fraction);
+      if (!running) sendFrame();
       break;
   }
 }

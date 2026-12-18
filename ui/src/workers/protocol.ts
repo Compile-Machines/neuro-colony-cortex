@@ -10,6 +10,7 @@ export interface RunRequest {
   seed: number;
   antCount: number;
   pheromonesEnabled: boolean;
+  controller?: 'neural' | 'random';
 }
 
 export type ToSimWorker =
@@ -18,7 +19,9 @@ export type ToSimWorker =
   | { type: 'pause' }
   | { type: 'step'; ticks: number }
   | { type: 'speed'; speed: SimSpeed }
-  | { type: 'pheromones'; enabled: boolean };
+  | { type: 'signals'; pheromones: boolean; antSignals: boolean; colonySignal: boolean }
+  | { type: 'edit'; tool: number; x: number; y: number; radius: number }
+  | { type: 'removeFraction'; fraction: number };
 
 /** Parts of the world that never change during a run; sent once. */
 export interface StaticFrame {
@@ -45,6 +48,16 @@ export interface LiveFrame {
   antJob: Uint8Array;
   antCarry: Uint8Array;
   antAlive: Uint8Array;
+  /** Every ant's neurons, flat: count*13 inputs, count*12 hidden, count*6 outputs. */
+  antInputs: Float32Array;
+  antHidden: Float32Array;
+  antOutputs: Float32Array;
+  /** Colony neuron per ant: charge, and 1 if it fired this tick. */
+  potential: Float32Array;
+  fired: Uint8Array;
+  /** Colony connections: (a, b) pairs and (strength, uses, signal a->b, signal b->a). */
+  linkPairs: Uint32Array;
+  linkData: Float32Array;
   /** Engine stats by name (engine/src/sim.rs STAT_FIELDS). */
   stats: Record<string, number>;
   /** Smoothed water in/out per simulated second. */
