@@ -1,9 +1,12 @@
-//! CortiColony engine: world, water, pheromones, ants and (later) brains and training.
+//! CortiColony engine: world, water, pheromones, ants, their brains, the colony brain and (later) training.
 //! Plain Rust with no browser dependencies, so it runs the same in WebAssembly and in `cargo test`.
 
 pub mod ants;
+pub mod brain;
+pub mod colony;
 pub mod constants;
 pub mod controller;
+pub mod edit;
 pub mod ffi;
 pub mod field;
 pub mod rng;

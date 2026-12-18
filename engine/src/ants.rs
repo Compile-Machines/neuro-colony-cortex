@@ -50,9 +50,14 @@ pub struct Ants {
     pub inputs: Vec<f32>,
     /// count * N_OUTPUTS
     pub outputs: Vec<f32>,
-    /// Colony signal fed back to each ant (0 until the colony brain exists).
+    /// Hidden-layer state (short-term memory), count * N_HIDDEN. Owned by the ant, used by its brain.
+    pub hidden: Vec<f32>,
+    /// Colony signal fed back to each ant (set by the colony brain each tick).
     pub colony_signal: Vec<f32>,
 }
+
+/// Hidden neurons per ant brain.
+pub const N_HIDDEN: usize = 12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Metrics {
@@ -79,6 +84,7 @@ impl Ants {
             alive: vec![0; count],
             inputs: vec![0.0; count * N_INPUTS],
             outputs: vec![0.0; count * N_OUTPUTS],
+            hidden: vec![0.0; count * N_HIDDEN],
             colony_signal: vec![0.0; count],
         }
     }

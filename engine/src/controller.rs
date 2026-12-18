@@ -2,11 +2,16 @@
 //! the ant neural network; the simulation does not care which one it runs.
 
 use crate::ants::{Ants, N_OUTPUTS, out};
+use crate::brain::ColonyParams;
 use crate::rng::Rng;
 
 pub trait Controller {
     fn name(&self) -> &str;
     fn compute(&mut self, ants: &mut Ants, rng: &mut Rng);
+    /// Colony-neuron settings; None means this controller has no colony brain.
+    fn colony_params(&self) -> Option<ColonyParams> {
+        None
+    }
 }
 
 /// Baseline: ants ignore their senses and act at random (smoothed wandering).

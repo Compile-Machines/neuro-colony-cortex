@@ -1,10 +1,13 @@
 //! One colony in one world. Order of a tick:
-//!   1. ants sense  2. controller decides  3. ants act  4. environment updates
+//!   1. encounters form/fade links  2. colony neurons charge and fire
+//!   3. ants sense  4. brains decide  5. ants act  6. environment updates
 //! Everything random draws from this simulation's own seeded Rng.
 
 use serde::Deserialize;
 
 use crate::ants::{Ants, Metrics, act_all, build_occupancy, sense_all};
+use crate::brain::{Brain, NeuralController};
+use crate::colony::Colony;
 use crate::controller::{Controller, RandomController};
 use crate::field::{DEFAULT_PHEROMONE, DEFAULT_SCENT, FieldParams, step_pheromone, step_scent};
 use crate::rng::{Rng, derive_seed};
@@ -23,6 +26,20 @@ pub struct SimSetup {
     pub seed: u32,
     #[serde(default = "yes")]
     pub pheromones_enabled: bool,
+    /// "neural" (default): ants run neural networks. "random": no brain, baseline.
+    #[serde(default)]
+    pub controller: ControllerKind,
+    /// Trained weights to load; if absent, an untrained brain with random weights from the seed.
+    #[serde(default)]
+    pub genome: Option<Vec<f32>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum ControllerKind {
+    #[default]
+    Neural,
+    Random,
 }
 
 fn yes() -> bool {
@@ -30,10 +47,11 @@ fn yes() -> bool {
 }
 
 /// Live numbers exposed to the UI as one flat f64 array (layout mirrored in TypeScript).
-pub const STAT_FIELDS: [&str; 19] = [
+pub const STAT_FIELDS: [&str; 22] = [
     "tick", "foodDelivered", "foodPickedUp", "materialPickedUp", "materialDropped", "materialPushed",
     "blockedMoves", "waterSourced", "waterDrained", "waterEvaporated", "lastSourced", "lastDrained",
     "waterStored", "foodOnGround", "jobSearching", "jobCarrying", "jobBuilding", "jobResting", "antsAlive",
+    "colonySignal", "firing", "links",
 ];
 
 pub struct Simulation {
@@ -43,6 +61,7 @@ pub struct Simulation {
     pub occupancy: Vec<u16>,
     pub metrics: Metrics,
     pub controller: Box<dyn Controller>,
+    pub colony: Colony,
     pub tick: u64,
     pub pheromones_enabled: bool,
     pub water_params: WaterParams,
@@ -55,7 +74,20 @@ pub struct Simulation {
 
 impl Simulation {
     pub fn new(setup: &SimSetup) -> Self {
-        Self::with_controller(setup, Box::new(RandomController))
+        let controller: Box<dyn Controller> = match setup.controller {
+            ControllerKind::Random => Box::new(RandomController),
+            ControllerKind::Neural => {
+                let (brain, label) = match setup.genome.clone().and_then(Brain::from_genome) {
+                    Some(b) => (b, "neural network (loaded weights)"),
+                    None => (
+                        Brain::random(&mut Rng::new(derive_seed(setup.seed, &[3]))),
+                        "neural network (untrained, random weights)",
+                    ),
+                };
+                Box::new(NeuralController { brain, label: label.into() })
+            }
+        };
+        Self::with_controller(setup, controller)
     }
 
     pub fn with_controller(setup: &SimSetup, controller: Box<dyn Controller>) -> Self {
@@ -63,6 +95,7 @@ impl Simulation {
         let mut rng = Rng::new(derive_seed(setup.seed, &[2]));
         let ants = Ants::spawn(&world, setup.ant_count.clamp(MIN_ANTS, MAX_ANTS), &mut rng);
         let occupancy = vec![0; world.size];
+        let colony = Colony::new(ants.count, world.size);
         Self {
             world,
             ants,
@@ -70,6 +103,7 @@ impl Simulation {
             occupancy,
             metrics: Metrics::default(),
             controller,
+            colony,
             tick: 0,
             pheromones_enabled: setup.pheromones_enabled,
             water_params: DEFAULT_WATER,
@@ -83,6 +117,10 @@ impl Simulation {
 
     pub fn step(&mut self) {
         build_occupancy(&self.world, &self.ants, &mut self.occupancy);
+        if let Some(p) = self.controller.colony_params() {
+            self.colony.update_links(&self.world, &self.ants);
+            self.colony.step(&mut self.ants, &p);
+        }
         sense_all(&self.world, &mut self.ants, &self.occupancy);
         self.controller.compute(&mut self.ants, &mut self.rng);
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
@@ -143,6 +181,9 @@ impl Simulation {
             f64::from(jobs[2]),
             f64::from(jobs[3]),
             alive as f64,
+            f64::from(self.colony.global),
+            self.colony.fired.iter().filter(|&&f| f != 0).count() as f64,
+            self.colony.links.len() as f64,
         ];
         &self.stats
     }
@@ -157,7 +198,7 @@ impl Simulation {
         };
         let w = &self.world;
         let a = &self.ants;
-        for f in [&w.water, &w.pheromone, &w.scent, &a.x, &a.y, &a.heading, &a.outputs] {
+        for f in [&w.water, &w.pheromone, &w.scent, &a.x, &a.y, &a.heading, &a.outputs, &a.hidden] {
             for v in f.iter() {
                 eat(&v.to_bits().to_le_bytes());
             }
@@ -165,6 +206,8 @@ impl Simulation {
         for b in [&w.food, &w.material_type, &w.material_count, &a.carrying, &a.job, &a.alive] {
             eat(b);
         }
+        eat(&w.wall);
+        self.colony.hash_into(&mut eat);
         eat(&self.tick.to_le_bytes());
         h
     }

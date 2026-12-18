@@ -53,6 +53,8 @@ pub extern "C" fn engine_info() {
         "statFields": STAT_FIELDS,
         "inputNames": crate::ants::INPUT_NAMES,
         "outputNames": crate::ants::OUTPUT_NAMES,
+        "hiddenCount": crate::ants::N_HIDDEN,
+        "genomeLength": crate::brain::GENOME_LEN,
         "ticksPerSecond": crate::constants::TICKS_PER_SECOND,
         "minAnts": crate::sim::MIN_ANTS,
         "maxAnts": crate::sim::MAX_ANTS,
@@ -160,6 +162,16 @@ pub mod field {
     pub const ANT_CARRYING: u32 = 13;
     pub const ANT_JOB: u32 = 14;
     pub const ANT_ALIVE: u32 = 15;
+    /// count * 13 f32
+    pub const ANT_INPUTS: u32 = 16;
+    /// count * 12 f32
+    pub const ANT_HIDDEN: u32 = 17;
+    /// count * 6 f32
+    pub const ANT_OUTPUTS: u32 = 18;
+    /// count f32: colony-neuron charge
+    pub const COLONY_POTENTIAL: u32 = 19;
+    /// count u8: 1 if the colony neuron fired this tick
+    pub const COLONY_FIRED: u32 = 20;
 }
 
 /// Pointer to one of the state arrays, for zero-copy reads from JavaScript.
@@ -188,6 +200,89 @@ pub unsafe extern "C" fn sim_field_ptr(h: *mut Simulation, id: u32) -> *const u8
         field::ANT_CARRYING => a.carrying.as_ptr(),
         field::ANT_JOB => a.job.as_ptr(),
         field::ANT_ALIVE => a.alive.as_ptr(),
+        field::ANT_INPUTS => a.inputs.as_ptr().cast(),
+        field::ANT_HIDDEN => a.hidden.as_ptr().cast(),
+        field::ANT_OUTPUTS => a.outputs.as_ptr().cast(),
+        field::COLONY_POTENTIAL => s.colony.potential.as_ptr().cast(),
+        field::COLONY_FIRED => s.colony.fired.as_ptr(),
         _ => core::ptr::null(),
     }
+}
+
+/// Refresh the link export and return how many links there are.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_links_export(h: *mut Simulation) -> u32 {
+    let s = sim!(h);
+    s.colony.export();
+    s.colony.links.len() as u32
+}
+
+/// u32 pairs (a, b) per link, valid after `sim_links_export`.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_links_pairs(h: *mut Simulation) -> *const u32 {
+    sim!(h).colony.export_pairs.as_ptr()
+}
+
+/// f32 (strength, uses, signal a->b, signal b->a) per link, valid after `sim_links_export`.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_links_data(h: *mut Simulation) -> *const f32 {
+    sim!(h).colony.export_data.as_ptr()
+}
+
+/// Turn colony signals on or off: pheromones, ant-to-ant signals, colony signal.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_set_signals(h: *mut Simulation, pheromones: u32, ant_signals: u32, colony_signal: u32) {
+    let s = sim!(h);
+    s.pheromones_enabled = pheromones != 0;
+    s.colony.ant_signals = ant_signals != 0;
+    s.colony.colony_signal = colony_signal != 0;
+}
+
+/// Sandbox edit (see edit::tool). Returns cells or ants changed.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_edit(h: *mut Simulation, tool: u32, x: f32, y: f32, radius: f32) -> u32 {
+    crate::edit::apply(sim!(h), tool, x, y, radius)
+}
+
+/// Remove a fraction (0..1) of living ants at random (seeded). Returns how many.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_remove_fraction(h: *mut Simulation, fraction: f32) -> u32 {
+    crate::edit::remove_fraction(sim!(h), fraction)
+}
+
+/// Changes whenever walls change, so views know to rebuild them.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_static_version(h: *mut Simulation) -> u32 {
+    sim!(h).world.static_version
+}
+
+/// Controller name (into OUT).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_controller_name(h: *mut Simulation) {
+    let name = sim!(h).controller.name().to_string();
+    set_out(name);
 }

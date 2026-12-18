@@ -38,6 +38,8 @@ pub struct World {
     pub water_source_rate: f32,
     /// Cells where water leaves the map (bottom of a stream).
     pub water_drain: Vec<u8>,
+    /// Bumped whenever walls change (sandbox edits), so views know to redraw them.
+    pub static_version: u32,
     // Scratch buffers reused every tick.
     pub scratch_water: Vec<f32>,
     pub scratch_flux: Vec<f32>,
@@ -64,6 +66,7 @@ impl World {
             water_sources: Vec::new(),
             water_source_rate: 0.0,
             water_drain: vec![0; size],
+            static_version: 0,
             scratch_water: vec![0.0; size],
             scratch_flux: vec![0.0; size * 4],
             scratch_field: vec![0.0; size],
