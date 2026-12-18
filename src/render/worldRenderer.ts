@@ -1,0 +1,126 @@
+import { Carry, Material } from '../sim/constants';
+import type { LiveFrame, StaticFrame } from '../workers/protocol';
+
+export const JOB_COLORS = ['#7dd3fc', '#fbbf24', '#fb7185', '#64748b'] as const;
+
+export interface Layers {
+  pheromone: boolean;
+  scent: boolean;
+  water: boolean;
+}
+
+/**
+ * Draws the world with Canvas 2D. The grid is painted pixel-per-cell into an
+ * ImageData, scaled up without smoothing, then ants are drawn on top.
+ */
+export class WorldRenderer {
+  private ctx: CanvasRenderingContext2D;
+  private grid = document.createElement('canvas');
+  private gctx: CanvasRenderingContext2D;
+  private base: Uint8ClampedArray | null = null;
+  private image: ImageData | null = null;
+  private stat: StaticFrame | null = null;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext('2d')!;
+    this.gctx = this.grid.getContext('2d')!;
+  }
+
+  setStatic(s: StaticFrame): void {
+    this.stat = s;
+    this.grid.width = s.width;
+    this.grid.height = s.height;
+    this.image = this.gctx.createImageData(s.width, s.height);
+    const base = new Uint8ClampedArray(s.width * s.height * 4);
+    let lo = Infinity, hi = -Infinity;
+    for (const e of s.elevation) { if (e < lo) lo = e; if (e > hi) hi = e; }
+    const span = hi - lo || 1;
+    for (let i = 0; i < s.width * s.height; i++) {
+      const t = (s.elevation[i] - lo) / span;
+      let r = 46 + t * 56, g = 38 + t * 44, b = 30 + t * 30;
+      if (s.wall[i]) { r = 92; g = 98; b = 110; }
+      else if (s.nest[i]) { r = r * 0.4 + 150 * 0.6; g = g * 0.4 + 96 * 0.6; b = b * 0.4 + 200 * 0.6; }
+      base[i * 4] = r; base[i * 4 + 1] = g; base[i * 4 + 2] = b; base[i * 4 + 3] = 255;
+    }
+    this.base = base;
+  }
+
+  draw(f: LiveFrame, layers: Layers): void {
+    const s = this.stat, img = this.image, base = this.base;
+    if (!s || !img || !base) return;
+    const px = img.data;
+    px.set(base);
+    const n = s.width * s.height;
+    for (let i = 0; i < n; i++) {
+      const o = i * 4;
+      let r = px[o], g = px[o + 1], b = px[o + 2];
+      if (layers.scent && f.scent[i] > 0.01) {
+        const a = Math.min(0.5, f.scent[i] * 0.4);
+        r += (230 - r) * a; g += (140 - g) * a; b += (60 - b) * a;
+      }
+      if (layers.pheromone && f.pheromone[i] > 0.01) {
+        const a = Math.min(0.85, f.pheromone[i] / 6);
+        r += (70 - r) * a; g += (230 - g) * a; b += (130 - b) * a;
+      }
+      const mc = f.materialCount[i];
+      if (mc) {
+        const k = 0.65 + 0.35 * (mc / 3);
+        if (f.materialType[i] === Material.Twig) { r = 196 * k; g = 140 * k; b = 72 * k; }
+        else { r = 190 * k; g = 196 * k; b = 206 * k; }
+      }
+      if (f.food[i]) { r = 250; g = 214; b = 70; }
+      if (layers.water && f.water[i] > 0.004) {
+        const a = Math.min(0.92, 0.3 + f.water[i] * 1.6);
+        r += (30 - r) * a; g += (110 - g) * a; b += (235 - b) * a;
+      }
+      px[o] = r; px[o + 1] = g; px[o + 2] = b;
+    }
+    this.gctx.putImageData(img, 0, 0);
+
+    const c = this.canvas, ctx = this.ctx;
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = c.clientWidth, cssH = c.clientHeight;
+    if (c.width !== Math.round(cssW * dpr) || c.height !== Math.round(cssH * dpr)) {
+      c.width = Math.round(cssW * dpr);
+      c.height = Math.round(cssH * dpr);
+    }
+    const scale = Math.min(c.width / s.width, c.height / s.height);
+    const ox = (c.width - s.width * scale) / 2, oy = (c.height - s.height * scale) / 2;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#05080c';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.grid, ox, oy, s.width * scale, s.height * scale);
+
+    // Ants: a dot coloured by job, a short line showing heading, a dot of what they carry.
+    const r = Math.max(1.2, scale * 0.32);
+    ctx.lineWidth = Math.max(1, scale * 0.15);
+    for (let job = 0; job < 4; job++) {
+      ctx.fillStyle = JOB_COLORS[job];
+      ctx.strokeStyle = JOB_COLORS[job];
+      ctx.beginPath();
+      for (let a = 0; a < f.antX.length; a++) {
+        if (!f.antAlive[a] || f.antJob[a] !== job) continue;
+        const x = ox + f.antX[a] * scale, y = oy + f.antY[a] * scale;
+        ctx.moveTo(x + r, y);
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.beginPath();
+      for (let a = 0; a < f.antX.length; a++) {
+        if (!f.antAlive[a] || f.antJob[a] !== job) continue;
+        const x = ox + f.antX[a] * scale, y = oy + f.antY[a] * scale, h = f.antHeading[a];
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(h) * r * 2.4, y + Math.sin(h) * r * 2.4);
+      }
+      ctx.stroke();
+    }
+    for (let a = 0; a < f.antX.length; a++) {
+      if (!f.antAlive[a] || f.antCarry[a] === Carry.None) continue;
+      const h = f.antHeading[a];
+      const x = ox + (f.antX[a] + Math.cos(h) * 0.6) * scale, y = oy + (f.antY[a] + Math.sin(h) * 0.6) * scale;
+      ctx.fillStyle = f.antCarry[a] === Carry.Food ? '#fde047' : f.antCarry[a] === Carry.Twig ? '#d6a15c' : '#e2e8f0';
+      ctx.fillRect(x - r * 0.6, y - r * 0.6, r * 1.2, r * 1.2);
+    }
+  }
+}

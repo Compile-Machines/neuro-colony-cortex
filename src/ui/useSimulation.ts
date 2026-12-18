@@ -1,0 +1,63 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { WorldRenderer, Layers } from '../render/worldRenderer';
+import type { SimSetup } from '../sim/simulation';
+import type { FromSimWorker, LiveFrame, SimSpeed, ToSimWorker } from '../workers/protocol';
+
+/**
+ * Owns the simulation worker. Frames go straight to the canvas renderer (no
+ * React re-render per frame); React only receives a throttled copy for text readouts.
+ */
+export function useSimulation(initial: SimSetup, initialSpeed: SimSpeed, autoplay: boolean) {
+  const workerRef = useRef<Worker | null>(null);
+  const rendererRef = useRef<WorldRenderer | null>(null);
+  const frameRef = useRef<LiveFrame | null>(null);
+  const layersRef = useRef<Layers>({ pheromone: true, scent: false, water: true });
+  const lastStats = useRef(0);
+  const [stats, setStats] = useState<LiveFrame | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = useCallback((m: ToSimWorker) => workerRef.current?.postMessage(m), []);
+
+  useEffect(() => {
+    const worker = new Worker(new URL('../workers/sim.worker.ts', import.meta.url), { type: 'module' });
+    workerRef.current = worker;
+    worker.onmessage = (e: MessageEvent<FromSimWorker>) => {
+      const m = e.data;
+      if (m.type === 'static') rendererRef.current?.setStatic(m);
+      else if (m.type === 'error') setError(m.message);
+      else {
+        frameRef.current = m;
+        rendererRef.current?.draw(m, layersRef.current);
+        const now = performance.now();
+        if (now - lastStats.current > 200 || !m.running) {
+          lastStats.current = now;
+          setStats(m);
+        }
+      }
+    };
+    worker.onerror = (e) => setError(e.message || 'simulation worker failed');
+    const start: ToSimWorker[] = [{ type: 'speed', speed: initialSpeed }, { type: 'init', setup: initial }];
+    if (autoplay) start.push({ type: 'play' });
+    for (const m of start) worker.postMessage(m);
+    return () => worker.terminate();
+    // initial setup only; later changes go through init()
+  }, []);
+
+  const redraw = useCallback(() => {
+    if (frameRef.current) rendererRef.current?.draw(frameRef.current, layersRef.current);
+  }, []);
+
+  return {
+    stats,
+    error,
+    rendererRef,
+    layersRef,
+    redraw,
+    init: (setup: SimSetup) => send({ type: 'init', setup }),
+    play: () => send({ type: 'play' }),
+    pause: () => send({ type: 'pause' }),
+    step: (ticks: number) => send({ type: 'step', ticks }),
+    setSpeed: (speed: SimSpeed) => send({ type: 'speed', speed }),
+    setPheromones: (enabled: boolean) => send({ type: 'pheromones', enabled }),
+  };
+}
