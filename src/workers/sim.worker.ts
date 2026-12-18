@@ -1,6 +1,6 @@
-import { TICKS_PER_SECOND } from '../sim/constants';
-import { Simulation } from '../sim/simulation';
-import { sumArray } from '../sim/world';
+import { TICKS_PER_SECOND } from '../engine/constants';
+import { Engine, Field, type Sim } from '../engine/engine';
+import wasmUrl from '../engine/cortex_engine.wasm?url';
 import type { FromSimWorker, LiveFrame, SimSpeed, StaticFrame, ToSimWorker } from './protocol';
 
 const ctx = self as unknown as {
@@ -10,30 +10,35 @@ const ctx = self as unknown as {
 
 const FRAME_MS = 33;
 const SLICE_MS = 12;
+/** Ticks per engine call: big enough to amortise the call, small enough to keep frames smooth. */
+const BATCH = 8;
 
-let sim: Simulation | null = null;
+let engine: Engine | null = null;
+let sim: Sim | null = null;
 let running = false;
 let speed: SimSpeed = TICKS_PER_SECOND;
 let carry = 0;
 let lastLoop = 0;
 let lastFrame = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
-// measured throughput
 let windowStart = 0;
 let windowTicks = 0;
 let measuredTps = 0;
-// smoothed water rates
 let inRate = 0;
 let outRate = 0;
+let prevSourced = 0;
+let prevDrained = 0;
 
+const post = (m: FromSimWorker, t?: Transferable[]) => ctx.postMessage(m, t);
+
+/** Run up to n ticks, stopping at the deadline. Returns ticks done. */
 function runTicks(n: number, deadline: number): number {
   if (!sim) return 0;
   let done = 0;
   while (done < n && performance.now() < deadline) {
-    sim.step();
-    inRate += (sim.lastSourced - inRate) * 0.02;
-    outRate += (sim.lastDrain - outRate) * 0.02;
-    done++;
+    const k = Math.min(BATCH, n - done);
+    sim.step(k);
+    done += k;
   }
   windowTicks += done;
   return done;
@@ -41,58 +46,62 @@ function runTicks(n: number, deadline: number): number {
 
 function sendStatic(): void {
   if (!sim) return;
-  const w = sim.world;
   const msg: StaticFrame = {
     type: 'static',
-    width: w.width,
-    height: w.height,
-    elevation: w.elevation.slice(),
-    wall: w.wall.slice(),
-    nest: w.nest.slice(),
-    waterDrain: w.waterDrain.slice(),
-    waterSources: w.waterSources.slice(),
+    width: sim.width,
+    height: sim.height,
+    elevation: sim.f32(Field.Elevation).slice(),
+    wall: sim.u8(Field.Wall).slice(),
+    nest: sim.u8(Field.Nest).slice(),
   };
-  ctx.postMessage(msg);
+  post(msg);
 }
 
 function sendFrame(): void {
   if (!sim) return;
-  const w = sim.world, a = sim.ants;
-  let foodOnGround = 0;
-  for (let i = 0; i < w.size; i++) foodOnGround += w.food[i];
+  const stats = sim.stats();
+  // Water rates per simulated second, smoothed between frames.
+  const ticks = Math.max(1, stats.tick - (lastStatsTick ?? stats.tick - 1));
+  const inNow = ((stats.waterSourced - prevSourced) / ticks) * TICKS_PER_SECOND;
+  const outNow = ((stats.waterDrained - prevDrained) / ticks) * TICKS_PER_SECOND;
+  if (stats.tick !== lastStatsTick) {
+    inRate += (inNow - inRate) * 0.2;
+    outRate += (outNow - outRate) * 0.2;
+  }
+  prevSourced = stats.waterSourced;
+  prevDrained = stats.waterDrained;
+  lastStatsTick = stats.tick;
+
   const msg: LiveFrame = {
     type: 'frame',
-    tick: sim.tick,
     running,
-    water: w.water.slice(),
-    pheromone: w.pheromone.slice(),
-    scent: w.scent.slice(),
-    food: w.food.slice(),
-    materialType: w.materialType.slice(),
-    materialCount: w.materialCount.slice(),
-    antX: a.x.slice(),
-    antY: a.y.slice(),
-    antHeading: a.heading.slice(),
-    antJob: a.job.slice(),
-    antCarry: a.carrying.slice(),
-    antAlive: a.alive.slice(),
-    metrics: { ...sim.metrics },
-    jobs: sim.jobCounts(),
-    waterInPerSec: inRate * TICKS_PER_SECOND,
-    waterOutPerSec: outRate * TICKS_PER_SECOND,
-    waterStored: sumArray(w.water),
-    foodOnGround,
+    water: sim.f32(Field.Water).slice(),
+    pheromone: sim.f32(Field.Pheromone).slice(),
+    scent: sim.f32(Field.Scent).slice(),
+    food: sim.u8(Field.Food).slice(),
+    materialType: sim.u8(Field.MaterialType).slice(),
+    materialCount: sim.u8(Field.MaterialCount).slice(),
+    antX: sim.f32(Field.AntX).slice(),
+    antY: sim.f32(Field.AntY).slice(),
+    antHeading: sim.f32(Field.AntHeading).slice(),
+    antJob: sim.u8(Field.AntJob).slice(),
+    antCarry: sim.u8(Field.AntCarrying).slice(),
+    antAlive: sim.u8(Field.AntAlive).slice(),
+    stats,
+    waterInPerSec: inRate,
+    waterOutPerSec: outRate,
     measuredTicksPerSec: measuredTps,
-    controller: sim.controller.name,
-    stateHash: sim.stateHash(),
+    controller: 'random (no brain)',
+    stateHash: sim.hash(),
   };
-  ctx.postMessage(msg, [
+  post(msg, [
     msg.water.buffer, msg.pheromone.buffer, msg.scent.buffer, msg.food.buffer,
     msg.materialType.buffer, msg.materialCount.buffer, msg.antX.buffer, msg.antY.buffer,
     msg.antHeading.buffer, msg.antJob.buffer, msg.antCarry.buffer, msg.antAlive.buffer,
   ]);
   lastFrame = performance.now();
 }
+let lastStatsTick: number | null = null;
 
 function loop(): void {
   timer = null;
@@ -119,7 +128,7 @@ function loop(): void {
 }
 
 function start(): void {
-  if (running) return;
+  if (running || !sim) return;
   running = true;
   lastLoop = windowStart = performance.now();
   windowTicks = 0;
@@ -127,39 +136,64 @@ function start(): void {
   if (!timer) timer = setTimeout(loop, 0);
 }
 
-ctx.onmessage = (e) => {
-  const m = e.data;
-  try {
-    switch (m.type) {
-      case 'init':
-        running = false;
-        sim = new Simulation(m.setup);
-        inRate = outRate = 0;
-        measuredTps = 0;
-        sendStatic();
-        sendFrame();
-        break;
-      case 'play':
-        start();
-        break;
-      case 'pause':
-        running = false;
-        measuredTps = 0;
-        sendFrame();
-        break;
-      case 'step':
-        running = false;
-        runTicks(m.ticks, Infinity);
-        sendFrame();
-        break;
-      case 'speed':
-        speed = m.speed;
-        break;
-      case 'pheromones':
-        if (sim) sim.pheromonesEnabled = m.enabled;
-        break;
+// Messages that arrive before the engine has loaded wait here.
+const queue: ToSimWorker[] = [];
+
+function handle(m: ToSimWorker): void {
+  if (!engine) {
+    queue.push(m);
+    return;
+  }
+  switch (m.type) {
+    case 'init': {
+      running = false;
+      sim?.free();
+      sim = null;
+      const preset = engine.info.presets.find((p) => p.id === m.run.presetId);
+      const world = m.run.world ?? preset?.config;
+      if (!world) throw new Error(`unknown world preset "${m.run.presetId}"`);
+      sim = engine.createSim({ world, antCount: m.run.antCount, seed: m.run.seed, pheromonesEnabled: m.run.pheromonesEnabled });
+      inRate = outRate = prevSourced = prevDrained = 0;
+      lastStatsTick = null;
+      measuredTps = 0;
+      sendStatic();
+      sendFrame();
+      break;
     }
+    case 'play':
+      start();
+      break;
+    case 'pause':
+      running = false;
+      measuredTps = 0;
+      sendFrame();
+      break;
+    case 'step':
+      running = false;
+      runTicks(m.ticks, Infinity);
+      sendFrame();
+      break;
+    case 'speed':
+      speed = m.speed;
+      break;
+    case 'pheromones':
+      sim?.setPheromones(m.enabled);
+      break;
+  }
+}
+
+ctx.onmessage = (e) => {
+  try {
+    handle(e.data);
   } catch (err) {
-    ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
   }
 };
+
+Engine.load(fetch(wasmUrl))
+  .then((e) => {
+    engine = e;
+    post({ type: 'ready', info: e.info });
+    for (const m of queue.splice(0)) ctx.onmessage!(new MessageEvent('message', { data: m }));
+  })
+  .catch((err) => post({ type: 'error', message: `engine failed to load: ${err}` }));

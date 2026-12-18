@@ -4,12 +4,16 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "build:engine": "node scripts/build-engine.mjs",
+    "predev": "npm run build:engine",
     "dev": "vite",
+    "prebuild": "npm run build:engine",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest"
+    "pretest": "npm run build:engine",
+    "test": "cargo test --release --manifest-path engine/Cargo.toml && vitest run",
+    "test:engine": "cargo test --release --manifest-path engine/Cargo.toml"
   },
   "dependencies": {
     "react": "^19.3.1",

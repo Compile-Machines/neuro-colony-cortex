@@ -1,11 +1,19 @@
-import type { ColonyMetrics } from '../sim/ants';
-import type { SimSetup } from '../sim/simulation';
+import type { EngineInfo, WorldConfig } from '../engine/engine';
 
 /** Speed in simulated ticks per real second; 'max' runs as fast as the CPU allows. */
 export type SimSpeed = number | 'max';
 
+export interface RunRequest {
+  presetId: string;
+  /** Overrides the preset's world (used by lessons later). */
+  world?: WorldConfig;
+  seed: number;
+  antCount: number;
+  pheromonesEnabled: boolean;
+}
+
 export type ToSimWorker =
-  | { type: 'init'; setup: SimSetup }
+  | { type: 'init'; run: RunRequest }
   | { type: 'play' }
   | { type: 'pause' }
   | { type: 'step'; ticks: number }
@@ -20,13 +28,10 @@ export interface StaticFrame {
   elevation: Float32Array;
   wall: Uint8Array;
   nest: Uint8Array;
-  waterDrain: Uint8Array;
-  waterSources: Int32Array;
 }
 
 export interface LiveFrame {
   type: 'frame';
-  tick: number;
   running: boolean;
   water: Float32Array;
   pheromone: Float32Array;
@@ -40,17 +45,19 @@ export interface LiveFrame {
   antJob: Uint8Array;
   antCarry: Uint8Array;
   antAlive: Uint8Array;
-  metrics: ColonyMetrics;
-  jobs: [number, number, number, number];
+  /** Engine stats by name (engine/src/sim.rs STAT_FIELDS). */
+  stats: Record<string, number>;
   /** Smoothed water in/out per simulated second. */
   waterInPerSec: number;
   waterOutPerSec: number;
-  waterStored: number;
-  foodOnGround: number;
   /** Measured, not target: simulated ticks completed per real second. */
   measuredTicksPerSec: number;
   controller: string;
   stateHash: string;
 }
 
-export type FromSimWorker = StaticFrame | LiveFrame | { type: 'error'; message: string };
+export type FromSimWorker =
+  | { type: 'ready'; info: EngineInfo }
+  | StaticFrame
+  | LiveFrame
+  | { type: 'error'; message: string };
