@@ -13,7 +13,7 @@
 //! All ants feed one shared brain, so the colony learns from every ant's experience.
 //! Nothing here knows the task: it only sees reward numbers attached to events.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS, event};
 use crate::brain::{B_H, B_OUT, Brain, EXPANDED_LEN, LEARNABLE, W_IN, W_OUT, W_REC, fold};
@@ -21,7 +21,7 @@ use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
 
 /// Reward (or penalty, if negative) for each event, per ant per tick.
 /// Lessons define these; the same numbers drive learning during life and evolution's score.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Rewards {
     pub food_picked: f32,
@@ -84,7 +84,7 @@ impl Rewards {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RlParams {
     /// Learning rate.

@@ -23,7 +23,7 @@ use crate::rng::{Rng, derive_seed};
 use crate::sim::{ControllerKind, SimSetup, Simulation};
 use crate::worldgen::WorldConfig;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EvolveConfig {
     pub seed: u32,
@@ -64,7 +64,7 @@ impl Default for EvolveConfig {
 }
 
 /// Result of one colony life.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvalResult {
     /// Lesson score per 100 ants (sum of rewards over the whole life).
@@ -74,7 +74,7 @@ pub struct EvalResult {
     pub material_picked_up: u32,
     pub blocked_moves: u32,
     /// Genome after learning during life (only when learning was on).
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learned: Option<Vec<f32>>,
 }
 
@@ -136,7 +136,7 @@ pub fn validate(cfg: &EvolveConfig, genome: &[f32], k: u32) -> f64 {
     (0..k).map(|i| evaluate(cfg, genome, validation_seed(cfg.seed, i)).fitness).sum::<f64>() / f64::from(k.max(1))
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenReport {
     pub generation: u32,
@@ -263,6 +263,52 @@ impl Evolution {
             }
         }
         best
+    }
+}
+
+/// Everything needed to resume an evolution exactly where it stopped (autosave).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub cfg: EvolveConfig,
+    pub population: Vec<Vec<f32>>,
+    pub generation: u32,
+    pub mutation: f32,
+    pub rng_state: u32,
+    pub best: Vec<f32>,
+    pub best_fitness: Option<f64>,
+    pub stall: u32,
+    pub history: Vec<GenReport>,
+}
+
+impl Evolution {
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            cfg: self.cfg.clone(),
+            population: self.population.clone(),
+            generation: self.generation,
+            mutation: self.mutation,
+            rng_state: self.rng.state(),
+            best: self.best.clone(),
+            best_fitness: self.best_fitness.is_finite().then_some(self.best_fitness),
+            stall: self.stall,
+            history: self.history.clone(),
+        }
+    }
+
+    pub fn restore(s: Snapshot) -> Option<Self> {
+        let ok = !s.population.is_empty() && s.population.iter().chain([&s.best]).all(|g| g.len() == GENOME_LEN && g.iter().all(|v| v.is_finite()));
+        ok.then(|| Self {
+            cfg: s.cfg,
+            population: s.population,
+            generation: s.generation,
+            mutation: s.mutation,
+            rng: Rng::new(s.rng_state),
+            best: s.best,
+            best_fitness: s.best_fitness.unwrap_or(f64::NEG_INFINITY),
+            stall: s.stall,
+            history: s.history,
+        })
     }
 }
 

@@ -15,7 +15,7 @@ thread_local! {
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-fn set_out(s: String) {
+pub(crate) fn set_out(s: String) {
     OUT.with(|o| *o.borrow_mut() = s.into_bytes());
 }
 
@@ -58,6 +58,7 @@ pub extern "C" fn engine_info() {
         "ticksPerSecond": crate::constants::TICKS_PER_SECOND,
         "minAnts": crate::sim::MIN_ANTS,
         "maxAnts": crate::sim::MAX_ANTS,
+        "eventNames": crate::ants::event::NAMES,
     });
     set_out(info.to_string());
 }
@@ -172,6 +173,8 @@ pub mod field {
     pub const COLONY_POTENTIAL: u32 = 19;
     /// count u8: 1 if the colony neuron fired this tick
     pub const COLONY_FIRED: u32 = 20;
+    /// u8 per ant: this tick's events (see ants::event), what rewards are computed from.
+    pub const ANT_EVENTS: u32 = 21;
 }
 
 /// Pointer to one of the state arrays, for zero-copy reads from JavaScript.
@@ -205,6 +208,7 @@ pub unsafe extern "C" fn sim_field_ptr(h: *mut Simulation, id: u32) -> *const u8
         field::ANT_OUTPUTS => a.outputs.as_ptr().cast(),
         field::COLONY_POTENTIAL => s.colony.potential.as_ptr().cast(),
         field::COLONY_FIRED => s.colony.fired.as_ptr(),
+        field::ANT_EVENTS => a.events.as_ptr(),
         _ => core::ptr::null(),
     }
 }

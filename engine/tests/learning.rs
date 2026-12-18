@@ -1,0 +1,139 @@
+//! Proof that each kind of learning really learns (Stage 3), measured on worlds not trained on.
+
+use cortex_engine::brain::Brain;
+use cortex_engine::evolve::{EvalResult, EvolveConfig, Evolution, evaluate, run_generation, validate, validation_seed};
+use cortex_engine::learning::{OnlineLearner, RlParams, Rewards};
+use cortex_engine::rng::{Rng, derive_seed};
+use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
+use cortex_engine::supervised::{PretrainConfig, Pretrainer};
+use cortex_engine::worldgen::WorldConfig;
+
+fn untrained() -> Vec<f32> {
+    Brain::random(&mut Rng::new(derive_seed(1, &[3]))).genome().to_vec()
+}
+
+fn pretrained() -> (Vec<f32>, Pretrainer) {
+    let cfg = PretrainConfig { ant_count: 60, ticks: 400, rounds: 3, epochs_per_round: 2, ..Default::default() };
+    let mut p = Pretrainer::new(cfg, Brain::from_genome(untrained()).unwrap());
+    while !p.step() {}
+    (p.brain.genome().to_vec(), p)
+}
+
+fn eval_cfg() -> EvolveConfig {
+    EvolveConfig { ant_count: 100, ticks: 1500, ..Default::default() }
+}
+
+fn delivered(g: &[f32], k: u32) -> u32 {
+    let cfg = eval_cfg();
+    (0..k).map(|i| evaluate(&cfg, g, validation_seed(7, i)).food_delivered).sum()
+}
+
+#[test]
+fn supervised_pretraining_imitates_and_forages() {
+    let (pre, p) = pretrained();
+    let last = p.history.last().unwrap();
+    println!("held-out agreement {:.3}, turn error {:.3}", last.held_out.action_agreement, last.held_out.turn_error);
+    assert!(last.held_out.action_agreement > 0.95, "imitates the demonstrator on data it never trained on");
+    assert!(last.held_out.turn_error < 0.1);
+    assert!(p.history.first().unwrap().train.loss > last.train.loss * 2.0, "loss went down");
+    // Driving alone (no demonstrator), on unseen worlds.
+    let (u, t) = (delivered(&untrained(), 3), delivered(&pre, 3));
+    println!("food delivered on unseen worlds: untrained {u}, pretrained {t}");
+    assert!(t > 30 && t > u * 5 + 10, "pretrained colony forages: {t} vs untrained {u}");
+}
+
+/// Deliveries and pickups in the last `tail` ticks of a life, with or without learning.
+fn live(genome: &[f32], learn: bool, seed: u32, ticks: u32, tail: u32) -> (u32, u32) {
+    let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 150, seed, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(genome.to_vec()) };
+    let mut sim = Simulation::new(&setup);
+    if learn {
+        let n = sim.ants.count;
+        sim.controller.as_neural().unwrap().learner = Some(OnlineLearner::new(n, Rewards::foraging(), RlParams::default()));
+    }
+    sim.run(ticks - tail);
+    let (d0, p0) = (sim.metrics.food_delivered, sim.metrics.food_picked_up);
+    sim.run(tail);
+    (sim.metrics.food_delivered - d0, sim.metrics.food_picked_up - p0)
+}
+
+#[test]
+fn reinforcement_learning_improves_a_pretrained_colony() {
+    let (pre, _) = pretrained();
+    let (mut fixed, mut learned, mut picks_fixed, mut picks_learned) = (0, 0, 0, 0);
+    for seed in [201, 202] {
+        let (d, p) = live(&pre, false, seed, 6000, 2400);
+        fixed += d;
+        picks_fixed += p;
+        let (d, p) = live(&pre, true, seed, 6000, 2400);
+        learned += d;
+        picks_learned += p;
+    }
+    println!("last 4 min: fixed weights {fixed} delivered ({picks_fixed} picks), learning {learned} delivered ({picks_learned} picks)");
+    assert!(learned as f32 > fixed as f32 * 1.1, "learning during life delivers more: {learned} vs {fixed}");
+    let (rf, rl) = (picks_fixed as f32 / fixed.max(1) as f32, picks_learned as f32 / learned.max(1) as f32);
+    assert!(rl < rf, "fewer fumbled pick-ups per delivery: {rl:.2} vs {rf:.2}");
+}
+
+#[test]
+fn evolution_improves_on_unseen_worlds() {
+    let (pre, _) = pretrained();
+    let cfg = EvolveConfig { population: 12, worlds_per_eval: 1, ticks: 1000, ant_count: 80, ..Default::default() };
+    // From random brains: beats an untrained colony.
+    let mut evo = Evolution::new(cfg.clone(), None);
+    for _ in 0..6 {
+        run_generation(&mut evo);
+    }
+    let (v_untrained, v_evolved) = (validate(&cfg, &untrained(), 3), validate(&cfg, &evo.best, 3));
+    println!("unseen worlds: untrained {v_untrained:.1}, evolved from random {v_evolved:.1}");
+    assert!(v_evolved > v_untrained + 50.0);
+    // From the pretrained brain: improves on it.
+    let mut evo = Evolution::new(cfg.clone(), Some(pre.clone()));
+    for _ in 0..6 {
+        run_generation(&mut evo);
+    }
+    let (v_pre, v_evo) = (validate(&cfg, &pre, 3), validate(&cfg, &evo.best, 3));
+    println!("unseen worlds: pretrained {v_pre:.1}, pretrained + evolution {v_evo:.1}");
+    assert!(v_evo > v_pre);
+}
+
+#[test]
+fn evolution_is_identical_for_any_worker_count() {
+    let cfg = EvolveConfig { population: 6, worlds_per_eval: 2, ticks: 200, ant_count: 50, learn_in_life: true, ..Default::default() };
+    let run = |workers: usize| {
+        let mut evo = Evolution::new(cfg.clone(), None);
+        for _ in 0..3 {
+            // Workers finish in any order; results are put back in task order.
+            let tasks = evo.tasks();
+            let mut results: Vec<Option<EvalResult>> = vec![None; tasks.len()];
+            for w in (0..workers).rev() {
+                for k in (w..tasks.len()).step_by(workers).rev() {
+                    let (i, s) = tasks[k];
+                    results[k] = Some(evaluate(&evo.cfg, &evo.population[i], s));
+                }
+            }
+            let results: Vec<EvalResult> = results.into_iter().map(Option::unwrap).collect();
+            evo.advance(&results);
+        }
+        (evo.population, evo.best_fitness)
+    };
+    let one = run(1);
+    for w in [2, 3, 8] {
+        assert_eq!(run(w), one, "{w} workers");
+    }
+}
+
+#[test]
+fn learning_during_life_is_deterministic() {
+    let g = untrained();
+    let run = || {
+        let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 60, seed: 5, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(g.clone()) };
+        let mut sim = Simulation::new(&setup);
+        let n = sim.ants.count;
+        sim.controller.as_neural().unwrap().learner = Some(OnlineLearner::new(n, Rewards::foraging(), RlParams::default()));
+        sim.run(500);
+        (sim.state_hash(), sim.controller.brain().unwrap().genome().to_vec())
+    };
+    let a = run();
+    assert_eq!(a, run());
+    assert_ne!(a.1, g, "weights changed while living");
+}

@@ -11,6 +11,11 @@ impl Rng {
         Self { s: seed }
     }
 
+    /// Internal state, to save and later resume the exact same sequence.
+    pub fn state(&self) -> u32 {
+        self.s
+    }
+
     /// Uniform float in [0, 1).
     pub fn next_f64(&mut self) -> f64 {
         self.s = self.s.wrapping_add(0x6d2b_79f5);

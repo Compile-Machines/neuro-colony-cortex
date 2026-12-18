@@ -40,6 +40,8 @@ pub enum ControllerKind {
     #[default]
     Neural,
     Random,
+    /// The hand-written demonstrator that supervised pretraining imitates (not a network).
+    Instinct,
 }
 
 fn yes() -> bool {
@@ -47,11 +49,11 @@ fn yes() -> bool {
 }
 
 /// Live numbers exposed to the UI as one flat f64 array (layout mirrored in TypeScript).
-pub const STAT_FIELDS: [&str; 22] = [
+pub const STAT_FIELDS: [&str; 23] = [
     "tick", "foodDelivered", "foodPickedUp", "materialPickedUp", "materialDropped", "materialPushed",
     "blockedMoves", "waterSourced", "waterDrained", "waterEvaporated", "lastSourced", "lastDrained",
     "waterStored", "foodOnGround", "jobSearching", "jobCarrying", "jobBuilding", "jobResting", "antsAlive",
-    "colonySignal", "firing", "links",
+    "colonySignal", "firing", "links", "foodDropped",
 ];
 
 pub struct Simulation {
@@ -76,6 +78,7 @@ impl Simulation {
     pub fn new(setup: &SimSetup) -> Self {
         let controller: Box<dyn Controller> = match setup.controller {
             ControllerKind::Random => Box::new(RandomController),
+            ControllerKind::Instinct => Box::new(crate::instinct::InstinctController),
             ControllerKind::Neural => {
                 let (brain, label) = match setup.genome.clone().and_then(Brain::from_genome) {
                     Some(b) => (b, "neural network (loaded weights)"),
@@ -225,6 +228,7 @@ impl Simulation {
             f64::from(self.colony.global),
             self.colony.fired.iter().filter(|&&f| f != 0).count() as f64,
             self.colony.links.len() as f64,
+            f64::from(m.food_dropped),
         ];
         &self.stats
     }
