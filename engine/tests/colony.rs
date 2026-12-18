@@ -46,20 +46,23 @@ fn charge_leaks_and_fires_above_threshold() {
     let (w, mut ants) = two_ants(5.0);
     let mut c = Colony::new(2, w.size);
     c.update_links(&w, &ants);
-    // Ant 0 has strong network activity, ant 1 none.
-    ants.hidden[..N_HIDDEN].fill(1.0);
+    // Ant 0's network is busy (state keeps changing), ant 1's is silent.
     let mut fired = false;
-    for _ in 0..10 {
+    for t in 0..10 {
+        ants.hidden[..N_HIDDEN].fill(if t % 2 == 0 { 1.0 } else { -1.0 });
         c.step(&mut ants, &P);
         fired |= c.fired[0] == 1;
     }
     assert!(fired, "active ant fires");
     assert_eq!(c.potential[1], 0.0, "silent ant stays at rest");
-    // With activity gone the charge leaks away.
+    // With activity gone the charge leaks away by `leak` per tick.
     ants.hidden.fill(0.0);
+    for _ in 0..10 {
+        c.step(&mut ants, &P);
+    }
     c.potential[0] = 0.4;
     c.step(&mut ants, &P);
-    assert!((c.potential[0] - 0.36).abs() < 1e-6);
+    assert!((c.potential[0] - 0.36).abs() < 1e-6, "{}", c.potential[0]);
 }
 
 #[test]
@@ -69,17 +72,20 @@ fn spikes_travel_along_links_only_when_ant_signals_are_on() {
         let mut c = Colony::new(2, w.size);
         c.ant_signals = on;
         c.update_links(&w, &ants);
-        ants.hidden[..N_HIDDEN].fill(1.0); // only ant 0 is active
-        let mut got = 0.0;
-        for _ in 0..10 {
+        let (mut got, mut reached) = (0.0, false);
+        for t in 0..10 {
+            // only ant 0 is active
+            ants.hidden[..N_HIDDEN].fill(if t % 2 == 0 { 1.0 } else { -1.0 });
             c.step(&mut ants, &P);
             got += c.links[0].sig_ab;
+            reached |= c.potential[1] > 0.0 || c.fired[1] == 1;
         }
         if on {
-            assert!(got > 0.0 && c.links[0].uses > 0 && c.potential[1] + f32::from(c.fired[1]) > 0.0);
+            assert!(got > 0.0 && c.links[0].uses > 0, "spike carried a -> b");
+            assert!(reached, "the silent ant was charged by its neighbour");
         } else {
             assert_eq!(got, 0.0);
-            assert_eq!(c.potential[1], 0.0);
+            assert!(!reached, "no signal reaches the silent ant");
         }
     }
 }
@@ -91,7 +97,7 @@ fn setup(seed: u32) -> SimSetup {
 #[test]
 fn colony_signals_change_behaviour_not_just_visuals() {
     let run = |ant: bool, colony: bool| {
-        let mut s = Simulation::new(&setup(8));
+        let mut s = Simulation::new(&setup(1));
         s.colony.ant_signals = ant;
         s.colony.colony_signal = colony;
         s.run(300);

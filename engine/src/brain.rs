@@ -49,7 +49,7 @@ impl Brain {
         fill(TAU, W_OUT, 1.0, rng);
         fill(W_OUT, B_OUT, 1.0 / (N_HIDDEN as f32).sqrt() * 1.5, rng);
         fill(B_OUT, COLONY, 0.5, rng);
-        fill(COLONY, GENOME_LEN, 0.5, rng);
+        // Colony-neuron genes start neutral (mid-range); evolution moves them.
         Self { genome: g }
     }
 
@@ -90,10 +90,10 @@ impl Brain {
     pub fn colony_params(&self) -> ColonyParams {
         let c = &self.genome[COLONY..COLONY + 4];
         ColonyParams {
-            self_gain: 0.05 + 0.4 * sigmoid(c[0]),
-            social_gain: 0.05 + 0.4 * sigmoid(c[1]),
-            leak: 0.05 + 0.3 * sigmoid(c[2]),
-            threshold: 0.3 + 0.7 * sigmoid(c[3]),
+            self_gain: 0.02 + 0.3 * sigmoid(c[0]),
+            social_gain: 0.02 + 0.25 * sigmoid(c[1]),
+            leak: 0.02 + 0.2 * sigmoid(c[2]),
+            threshold: 0.15 + 0.5 * sigmoid(c[3]),
         }
     }
 }

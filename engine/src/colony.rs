@@ -3,7 +3,9 @@
 //! - Each ant's colony neuron holds a charge (its "potential"). Its own
 //!   network activity charges it; spikes from connected ants charge it more.
 //! - The charge leaks a little every tick. Above a threshold the neuron fires
-//!   (spikes) and resets.
+//!   (spikes), resets, and cannot fire again for a few ticks (refractory
+//!   period, as in real neurons). Activity counts change in the ant's network
+//!   more than steady state, so an ant spikes when something new happens.
 //! - When two ants meet (closer than ENCOUNTER_DIST), a temporary connection
 //!   forms between them. It carries spikes both ways and fades when they part.
 //! - The colony's average firing rate is the "colony signal".
@@ -24,6 +26,8 @@ pub const LINK_MIN: f32 = 0.05;
 /// Most connections one ant can hold at once (antennae touch a few ants, not a crowd).
 pub const MAX_LINKS_PER_ANT: u8 = 6;
 pub const MAX_LINKS: usize = 12_000;
+/// Ticks after a spike during which a colony neuron cannot fire.
+pub const REFRACTORY: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Link {
@@ -44,6 +48,9 @@ pub struct Colony {
     /// 1 if the ant fired this tick.
     pub fired: Vec<u8>,
     prev_fired: Vec<u8>,
+    refractory: Vec<u8>,
+    /// Hidden state at the previous colony step, to measure change.
+    prev_hidden: Vec<f32>,
     degree: Vec<u8>,
     pub links: Vec<Link>,
     index: BTreeMap<(u16, u16), usize>,
@@ -65,6 +72,8 @@ impl Colony {
             potential: vec![0.0; ants],
             fired: vec![0; ants],
             prev_fired: vec![0; ants],
+            refractory: vec![0; ants],
+            prev_hidden: vec![0.0; ants * N_HIDDEN],
             degree: vec![0; ants],
             links: Vec::new(),
             index: BTreeMap::new(),
@@ -192,10 +201,20 @@ impl Colony {
             }
             alive += 1;
             let h = &ants.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
-            let activity = h.iter().map(|v| v.abs()).sum::<f32>() / N_HIDDEN as f32;
+            let prev = &mut self.prev_hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
+            let (mut level, mut change) = (0.0f32, 0.0f32);
+            for k in 0..N_HIDDEN {
+                level += h[k].abs();
+                change += (h[k] - prev[k]).abs();
+            }
+            prev.copy_from_slice(h);
+            let activity = (0.25 * level + 2.0 * change) / N_HIDDEN as f32;
             let mut v = self.potential[a] * (1.0 - p.leak) + p.self_gain * activity + p.social_gain * social[a];
-            if v >= p.threshold {
+            if self.refractory[a] > 0 {
+                self.refractory[a] -= 1;
+            } else if v >= p.threshold {
                 self.fired[a] = 1;
+                self.refractory[a] = REFRACTORY;
                 firing += 1;
                 v = 0.0;
             }
@@ -227,10 +246,11 @@ impl Colony {
 
     /// Mix links and charges into a state hash.
     pub fn hash_into(&self, eat: &mut impl FnMut(&[u8])) {
-        for v in &self.potential {
+        for v in self.potential.iter().chain(&self.prev_hidden) {
             eat(&v.to_bits().to_le_bytes());
         }
         eat(&self.fired);
+        eat(&self.refractory);
         for l in &self.links {
             eat(&l.a.to_le_bytes());
             eat(&l.b.to_le_bytes());
