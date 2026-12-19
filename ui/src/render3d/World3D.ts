@@ -31,6 +31,8 @@ function hash01(i: number, salt: number): number {
   return (h >>> 0) / 4294967296;
 }
 
+export type FollowMode = 'off' | 'chase' | 'above';
+
 export type Interaction =
   | { mode: 'inspect' }
   | { mode: 'paint'; radius: number };
@@ -132,6 +134,7 @@ export class World3D {
   private downAt: { x: number; y: number } | null = null;
   private selected: number | null = null;
   private follow = false;
+  private followMode: FollowMode = 'off';
   private marker: THREE.Mesh;
   /** The nest underground, shown as a cutaway through the world at the entrance. */
   private nest3d = new Nest3D();
@@ -667,8 +670,10 @@ export class World3D {
     this.selected = ant;
   }
 
-  setFollow(on: boolean): void {
-    this.follow = on;
+  /** Camera follows the selected ant: from behind (chase), from above, or not at all. */
+  setFollow(mode: FollowMode): void {
+    this.follow = mode !== 'off';
+    this.followMode = mode;
   }
 
   /** Grid position under a screen point, or null if off the terrain. */
@@ -753,11 +758,15 @@ export class World3D {
     // In the chase view the ant is already centre-frame; the cone would block it.
     this.marker.visible = !this.follow;
     this.marker.position.set(x, g + 1.3 + Math.sin(performance.now() / 300) * 0.12, y);
-    if (this.follow) {
+    if (this.followMode === 'chase') {
       // Low chase camera behind the ant, like a close-up nature shot.
       const behind = new THREE.Vector3(x - Math.cos(h) * 3.2, g + 1.6, y - Math.sin(h) * 3.2);
       this.camera.position.lerp(behind, 0.06);
       this.controls.target.lerp(new THREE.Vector3(x, g + 0.3, y), 0.15);
+    } else if (this.followMode === 'above') {
+      // High camera that keeps the ant in the middle with its surroundings in view.
+      this.camera.position.lerp(new THREE.Vector3(x, g + 22, y + 9), 0.08);
+      this.controls.target.lerp(new THREE.Vector3(x, g, y), 0.15);
     }
   }
 

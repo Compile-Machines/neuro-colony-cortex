@@ -1,13 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { WorldRenderer, type WorldDrawer } from '../render/worldRenderer';
-import { World3D, type Interaction, type WorldEvents } from '../render3d/World3D';
+import { World3D, type FollowMode, type Interaction, type WorldEvents } from '../render3d/World3D';
 
 interface ViewProps {
   attach: (r: WorldDrawer | null) => void;
   interaction: Interaction;
   events: WorldEvents;
   selected: number | null;
-  follow: boolean;
+  follow: FollowMode;
   /** 3D only: cut the world open at the nest to show it underground. */
   cutaway?: boolean;
 }
@@ -53,7 +53,7 @@ export function World3DView({ attach, interaction, events, selected, follow, cut
 }
 
 /** Flat top-down map (Canvas 2D): the whole colony at once. Click selects, drag paints. */
-export function WorldMapView({ attach, onResize, interaction, events }: ViewProps & { onResize: () => void }) {
+export function WorldMapView({ attach, onResize, interaction, events, selected, follow }: ViewProps & { onResize: () => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<WorldRenderer | null>(null);
   const evRef = useRef(events);
@@ -97,6 +97,9 @@ export function WorldMapView({ attach, onResize, interaction, events }: ViewProp
     };
   }, [attach, onResize]);
 
+
+  // Following: zoom in and keep the selected ant centred.
+  useEffect(() => viewRef.current?.setFollow(follow !== 'off' ? selected : null), [follow, selected]);
   return (
     <canvas
       ref={canvasRef}

@@ -19,7 +19,7 @@ function layout(): THREE.Vector3[] {
   for (let j = 0; j < L.nH; j++) {
     const side = j < half ? -1 : 1;
     const t = (j % half) / (half - 1);
-    p.push(new THREE.Vector3(0, 4.5 - 9 * t, side * 2.2));
+    p.push(new THREE.Vector3(side * 1.6, 4.5 - 9 * t, side * 0.8));
   }
   for (let o = 0; o < L.nO; o++) p.push(new THREE.Vector3(7, 4 - (8 * o) / (L.nO - 1), 0));
   return p;
@@ -43,6 +43,7 @@ export class AntBrain3D {
   private disposed = false;
   private tmp = new THREE.Object3D();
   private c = new THREE.Color();
+  private userMoved = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -52,7 +53,8 @@ export class AntBrain3D {
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.minDistance = 8;
-    this.controls.maxDistance = 60;
+    this.controls.maxDistance = 80;
+    this.controls.addEventListener('start', () => (this.userMoved = true));
 
     this.nodes = new THREE.InstancedMesh(new THREE.SphereGeometry(0.42, 20, 14), new THREE.MeshBasicMaterial(), N_NODES);
     for (let i = 0; i < N_NODES; i++) {
@@ -122,6 +124,13 @@ export class AntBrain3D {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (!this.userMoved) {
+      // Fit the whole network (about 19 wide with labels, 14 tall) in the panel.
+      const t = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+      const d = Math.max(12.5 / (t * this.camera.aspect), 8 / t);
+      this.camera.position.set(-d * 0.12, d * 0.1, d);
+      this.controls.target.set(0, 0, 0);
+    }
   }
 
   private loop = (): void => {

@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
 import { Tool } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
-import type { Interaction } from '../render3d/World3D';
+import type { FollowMode, Interaction } from '../render3d/World3D';
 import type { RunRequest, SimSpeed } from '../workers/protocol';
 import { BrainView } from './BrainView';
 import { btn, btnLink, btnPrimary, FieldLabel, Listbox, Panel, Row, Segmented, Toggle } from './controls';
@@ -12,6 +12,7 @@ import { ReportPanel } from './ReportPanel';
 import { useReporter } from '../report/useReporter';
 import { NestPanel } from './NestPanel';
 import { NestView } from './NestView';
+import { AntBrainView } from './AntBrainView';
 import { Splitter } from './Splitter';
 import { type BrainRecord, useTraining } from './useTraining';
 import { useSimulation } from './useSimulation';
@@ -86,12 +87,15 @@ export function App() {
   const [view, setView] = useState<'3d' | 'map' | 'nest'>(params.get('view') === 'map' ? 'map' : params.get('view') === 'nest' ? 'nest' : '3d');
   const [nestWorkers, setNestWorkersState] = useState(40);
   const [cutaway, setCutaway] = useState(false);
+  /** With an ant selected: show its own network, or the whole colony. */
+  const [brainTab, setBrainTab] = useState<'ant' | 'colony'>('ant');
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
   const [tool, setTool] = useState<ToolId>('inspect');
   const [brush, setBrush] = useState(2);
   const [removePct, setRemovePct] = useState(30);
   const [selected, setSelected] = useState<number | null>(params.get('ant') !== null ? Number(params.get('ant')) : null);
-  const [follow, setFollow] = useState(params.get('follow') === '1');
+  const [follow, setFollow] = useState<FollowMode>(params.get('follow') === 'above' ? 'above' : params.get('follow') === '1' ? 'chase' : 'off');
+  const showAntBrain = selected !== null && brain === 'neural' && brainTab === 'ant';
   /** Panel sizes, all adjustable with the dividers and remembered: left and right panel widths
    *  in pixels, and the share of the centre given to the world view (the brain gets the rest). */
   const [layout, setLayoutState] = useState(() => {
@@ -124,6 +128,19 @@ export function App() {
   });
   const sim = useSimulation(setup(), SPEEDS[speedIdx].value, params.get('autoplay') === '1');
   const training = useTraining();
+  // Escape stops following; deselecting (or clicking empty ground) stops it too.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setFollow('off');
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+  useEffect(() => {
+    if (selected === null) setFollow('off');
+  }, [selected]);
+  // The worker sends the selected ant's own weights only while its network is on screen.
+  useEffect(() => {
+    sim.watchAnt(showAntBrain ? selected : null);
+  }, [showAntBrain, selected]);
   const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
   const reporter = useReporter({
@@ -365,7 +382,7 @@ export function App() {
           ) : view === '3d' ? (
             <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} cutaway={cutaway} />
           ) : (
-            <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={false} />
+            <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
           )}
           <div className="absolute top-2.5 left-2.5 flex gap-1.5">
             <div className="rounded-md bg-canvas/85 backdrop-blur-sm">
@@ -376,10 +393,19 @@ export function App() {
                 {cutaway ? 'Hide nest' : 'Show nest underground'}
               </button>
             )}
-            {view === '3d' && selected !== null && (
-              <button aria-pressed={follow} onClick={() => setFollow(!follow)} className={`${btn} ${follow ? 'border-accent text-accent' : ''}`}>
-                {follow ? 'Following' : 'Follow'} ant {selected}
-              </button>
+            {view !== 'nest' && selected !== null && (
+              <div className="rounded-md bg-canvas/85">
+                <Segmented
+                  label={`Camera for ant ${selected}`}
+                  value={follow}
+                  onChange={setFollow}
+                  options={[
+                    { value: 'off', label: 'Free camera' },
+                    { value: 'chase', label: `Follow ant ${selected}` },
+                    ...(view === '3d' ? [{ value: 'above' as const, label: 'From above' }] : []),
+                  ]}
+                />
+              </div>
             )}
           </div>
           {view !== 'map' && (
@@ -400,29 +426,49 @@ export function App() {
           fromPointer={(x, box) => (x - box.left) / box.width}
         />
         <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
-          <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
+          {showAntBrain ? (
+            <AntBrainView attach={sim.attachAntBrain} info={sim.info} />
+          ) : (
+            <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
+          )}
           <div className="pointer-events-none absolute top-3 left-3.5">
-            <h2 className="text-[13px] font-semibold">Colony brain</h2>
+            <h2 className="text-[13px] font-semibold">{showAntBrain ? `Ant ${selected}'s own brain` : 'Colony brain'}</h2>
             <ul className="mt-1.5 space-y-0.5 text-xs text-muted">
               <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-sense" />Senses</li>
               <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-memory" />Memory</li>
               <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-action" />Actions</li>
-              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-ink" />Colony neuron (job colour)</li>
+              {showAntBrain ? (
+                <>
+                  <li className="flex items-center gap-2"><span className="h-0.5 w-3 bg-[#f0d9a8]" />Excites (signal this tick)</li>
+                  <li className="flex items-center gap-2"><span className="h-0.5 w-3 bg-danger" />Inhibits (signal this tick)</li>
+                </>
+              ) : (
+                <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-ink" />Colony neuron (job colour)</li>
+              )}
             </ul>
           </div>
           <p className="pointer-events-none absolute right-3.5 bottom-2.5 text-right text-xs text-muted tabular-nums">
             {!s
               ? ''
-              : brain === 'neural'
+              : showAntBrain
+                ? s.antBrain
+                  ? `Its weights differ from the founding brain by ${s.antBrain.drift.toFixed(3)} (RMS)${s.learning.on ? `, reward earned ${s.antBrain.reward.toFixed(1)}` : ''}`
+                  : ''
+                : brain === 'neural'
                 ? `${neurons.toLocaleString()} neurons, ${s.stats.links} connections, ${s.stats.firing} firing`
                 : brain === 'instinct'
                   ? 'Demonstrator: hand-written rules, no neurons to show'
                   : 'No brain: ants act at random (baseline)'}
           </p>
           {selected !== null && (
-            <button className={`${btn} absolute top-2.5 right-2.5`} onClick={() => setSelected(null)}>
-              Whole brain
-            </button>
+            <div className="absolute top-2.5 right-2.5 flex gap-1.5">
+              {brain === 'neural' && (
+                <div className="rounded-md bg-canvas/85">
+                  <Segmented label="Brain view" value={brainTab} onChange={setBrainTab} options={[{ value: 'ant', label: `Ant ${selected}` }, { value: 'colony', label: 'Colony' }]} />
+                </div>
+              )}
+              <button className={btn} onClick={() => setSelected(null)}>Deselect</button>
+            </div>
           )}
         </div>
       </main>

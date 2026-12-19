@@ -29,6 +29,13 @@ export class WorldRenderer implements WorldDrawer {
   private image: ImageData | null = null;
   private stat: StaticFrame | null = null;
   private view = { ox: 0, oy: 0, scale: 1, dpr: 1 };
+  /** Ant the map follows (zoomed in, centred on it), or null for the whole map. */
+  private followAnt: number | null = null;
+
+  setFollow(ant: number | null): void {
+    this.followAnt = ant;
+    if (this.lastFrame && this.layers) this.draw(this.lastFrame, this.layers);
+  }
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -55,6 +62,7 @@ export class WorldRenderer implements WorldDrawer {
   }
 
   private lastFrame: LiveFrame | null = null;
+  private layers: Layers | null = null;
 
   /** Closest living ant to a grid position, within maxDist cells. */
   nearestAnt(x: number, y: number, maxDist: number): number | null {
@@ -82,6 +90,7 @@ export class WorldRenderer implements WorldDrawer {
   draw(f: LiveFrame, layers: Layers): void {
     const s = this.stat, img = this.image, base = this.base;
     this.lastFrame = f;
+    this.layers = layers;
     if (!s || !img || !base) return;
     const px = img.data;
     px.set(base);
@@ -119,8 +128,14 @@ export class WorldRenderer implements WorldDrawer {
       c.width = Math.round(cssW * dpr);
       c.height = Math.round(cssH * dpr);
     }
-    const scale = Math.min(c.width / s.width, c.height / s.height);
-    const ox = (c.width - s.width * scale) / 2, oy = (c.height - s.height * scale) / 2;
+    let scale = Math.min(c.width / s.width, c.height / s.height);
+    let ox = (c.width - s.width * scale) / 2, oy = (c.height - s.height * scale) / 2;
+    const fa = this.followAnt;
+    if (fa !== null && fa < f.antX.length && f.antAlive[fa]) {
+      scale *= 4;
+      ox = c.width / 2 - f.antX[fa] * scale;
+      oy = c.height / 2 - f.antY[fa] * scale;
+    }
     this.view = { ox, oy, scale, dpr };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#0e0d0c';
