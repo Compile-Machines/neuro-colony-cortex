@@ -1,5 +1,6 @@
 # Neuro Colony Cortex
 <img width="1820" height="897" alt="image" src="https://github.com/user-attachments/assets/f0d83a0d-2d37-4086-a1d6-45febba4d946" />
+<img width="1841" height="872" alt="image" src="https://github.com/user-attachments/assets/77b51c59-7979-43bb-94e3-5fb07b4e91f4" />
 
 A local web app where an ant colony works as one brain. A simplified model, not an exact ant brain.
 
