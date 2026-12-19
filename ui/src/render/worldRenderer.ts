@@ -1,4 +1,4 @@
-import { Carry, Material } from '../engine/constants';
+import { Carry, MAX_SOIL_STACK, Material } from '../engine/constants';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
 
 export const JOB_COLORS = ['#f2ece0', '#e3b25b', '#e07a6a', '#8d867c'] as const;
@@ -21,6 +21,11 @@ export interface Layers {
  * Draws the world with Canvas 2D. The grid is painted pixel-per-cell into an
  * ImageData, scaled up without smoothing, then ants are drawn on top.
  */
+/** Alive and above ground (ants down in the nest are drawn in the nest views). */
+export function onSurface(f: LiveFrame, a: number): boolean {
+  return f.antAlive[a] !== 0 && !f.underground?.below[a];
+}
+
 export class WorldRenderer implements WorldDrawer {
   private ctx: CanvasRenderingContext2D;
   private grid = document.createElement('canvas');
@@ -29,6 +34,13 @@ export class WorldRenderer implements WorldDrawer {
   private image: ImageData | null = null;
   private stat: StaticFrame | null = null;
   private view = { ox: 0, oy: 0, scale: 1, dpr: 1 };
+  /** Ant the map follows (zoomed in, centred on it), or null for the whole map. */
+  private followAnt: number | null = null;
+
+  setFollow(ant: number | null): void {
+    this.followAnt = ant;
+    if (this.lastFrame && this.layers) this.draw(this.lastFrame, this.layers);
+  }
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -55,6 +67,7 @@ export class WorldRenderer implements WorldDrawer {
   }
 
   private lastFrame: LiveFrame | null = null;
+  private layers: Layers | null = null;
 
   /** Closest living ant to a grid position, within maxDist cells. */
   nearestAnt(x: number, y: number, maxDist: number): number | null {
@@ -62,7 +75,7 @@ export class WorldRenderer implements WorldDrawer {
     if (!f) return null;
     let best: number | null = null, bd = maxDist * maxDist;
     for (let a = 0; a < f.antX.length; a++) {
-      if (!f.antAlive[a]) continue;
+      if (!onSurface(f, a)) continue;
       const d = (f.antX[a] - x) ** 2 + (f.antY[a] - y) ** 2;
       if (d < bd) { bd = d; best = a; }
     }
@@ -82,6 +95,7 @@ export class WorldRenderer implements WorldDrawer {
   draw(f: LiveFrame, layers: Layers): void {
     const s = this.stat, img = this.image, base = this.base;
     this.lastFrame = f;
+    this.layers = layers;
     if (!s || !img || !base) return;
     const px = img.data;
     px.set(base);
@@ -101,6 +115,11 @@ export class WorldRenderer implements WorldDrawer {
       if (mc) {
         const k = 0.65 + 0.35 * (mc / 3);
         if (f.materialType[i] === Material.Twig) { r = 196 * k; g = 140 * k; b = 72 * k; }
+        else if (f.materialType[i] === Material.Soil) {
+          // Soil brought up from the nest: darker for a pellet or two, lighter as the pile grows.
+          const q = 0.62 + 0.38 * (mc / MAX_SOIL_STACK);
+          r = 150 * q; g = 104 * q; b = 66 * q;
+        }
         else { r = 190 * k; g = 196 * k; b = 206 * k; }
       }
       if (f.food[i]) { r = 250; g = 214; b = 70; }
@@ -119,8 +138,14 @@ export class WorldRenderer implements WorldDrawer {
       c.width = Math.round(cssW * dpr);
       c.height = Math.round(cssH * dpr);
     }
-    const scale = Math.min(c.width / s.width, c.height / s.height);
-    const ox = (c.width - s.width * scale) / 2, oy = (c.height - s.height * scale) / 2;
+    let scale = Math.min(c.width / s.width, c.height / s.height);
+    let ox = (c.width - s.width * scale) / 2, oy = (c.height - s.height * scale) / 2;
+    const fa = this.followAnt;
+    if (fa !== null && fa < f.antX.length && f.antAlive[fa]) {
+      scale *= 4;
+      ox = c.width / 2 - f.antX[fa] * scale;
+      oy = c.height / 2 - f.antY[fa] * scale;
+    }
     this.view = { ox, oy, scale, dpr };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#0e0d0c';
@@ -136,7 +161,7 @@ export class WorldRenderer implements WorldDrawer {
       ctx.strokeStyle = JOB_COLORS[job];
       ctx.beginPath();
       for (let a = 0; a < f.antX.length; a++) {
-        if (!f.antAlive[a] || f.antJob[a] !== job) continue;
+        if (!onSurface(f, a) || f.antJob[a] !== job) continue;
         const x = ox + f.antX[a] * scale, y = oy + f.antY[a] * scale;
         ctx.moveTo(x + r, y);
         ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -144,7 +169,7 @@ export class WorldRenderer implements WorldDrawer {
       ctx.fill();
       ctx.beginPath();
       for (let a = 0; a < f.antX.length; a++) {
-        if (!f.antAlive[a] || f.antJob[a] !== job) continue;
+        if (!onSurface(f, a) || f.antJob[a] !== job) continue;
         const x = ox + f.antX[a] * scale, y = oy + f.antY[a] * scale, h = f.antHeading[a];
         ctx.moveTo(x, y);
         ctx.lineTo(x + Math.cos(h) * r * 2.4, y + Math.sin(h) * r * 2.4);
@@ -152,11 +177,21 @@ export class WorldRenderer implements WorldDrawer {
       ctx.stroke();
     }
     for (let a = 0; a < f.antX.length; a++) {
-      if (!f.antAlive[a] || f.antCarry[a] === Carry.None) continue;
+      if (!onSurface(f, a) || f.antCarry[a] === Carry.None) continue;
       const h = f.antHeading[a];
       const x = ox + (f.antX[a] + Math.cos(h) * 0.6) * scale, y = oy + (f.antY[a] + Math.sin(h) * 0.6) * scale;
-      ctx.fillStyle = f.antCarry[a] === Carry.Food ? '#fde047' : f.antCarry[a] === Carry.Twig ? '#d6a15c' : '#d8d2c6';
+      const ca = f.antCarry[a];
+      ctx.fillStyle = ca === Carry.Food ? '#fde047' : ca === Carry.Twig ? '#d6a15c' : ca === Carry.Soil ? '#9a6b45' : '#d8d2c6';
       ctx.fillRect(x - r * 0.6, y - r * 0.6, r * 1.2, r * 1.2);
+    }
+    if (fa !== null && fa < f.antX.length && f.antAlive[fa]) {
+      // Ring around the ant being followed.
+      ctx.strokeStyle = '#ffd98a';
+      ctx.lineWidth = Math.max(1.5, r * 0.5);
+      ctx.beginPath();
+      ctx.arc(ox + f.antX[fa] * scale, oy + f.antY[fa] * scale, r * 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = 1;
     }
   }
 }

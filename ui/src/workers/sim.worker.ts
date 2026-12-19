@@ -32,9 +32,27 @@ let lastStatsTick: number | null = null;
 let staticVersion = 0;
 let controllerName = '';
 let learningOn = false;
-let learningRate = 0.002;
+let learningRate = 0.001;
 let nestWorkers = 40;
+let watchedAnt: number | null = null;
 let nestSeed = 0;
+/** The 3D nest grids are heavy (about 1.5 MB): sent only when they changed, at most 4 times a second. */
+let gridsSentVersion = -1;
+let gridsSentAt = 0;
+function wantGrids(): boolean {
+  const now = performance.now();
+  const v = sim?.undergroundVersion() ?? -1;
+  if (v === gridsSentVersion && now - gridsSentAt < 1000) return false;
+  if (now - gridsSentAt < 250) return false;
+  gridsSentVersion = v;
+  gridsSentAt = now;
+  return true;
+}
+/** A new nest: send its grids with the next frame. */
+function resetGrids(): void {
+  gridsSentVersion = -1;
+  gridsSentAt = 0;
+}
 
 const post = (m: FromSimWorker, t?: Transferable[]) => ctx.postMessage(m, t);
 
@@ -110,7 +128,8 @@ function sendFrame(): void {
     linkData: links.data.slice(),
     antEvents: sim.u8(Field.AntEvents).slice(),
     learning: sim.learningStats(),
-    underground: sim.underground(),
+    underground: sim.underground(wantGrids()),
+    antBrain: watchedAnt !== null && watchedAnt < sim.antCount ? sim.antBrain(watchedAnt) : null,
     stats,
     waterInPerSec: inRate,
     waterOutPerSec: outRate,
@@ -188,6 +207,7 @@ function handle(m: ToSimWorker): void {
       if (learningOn) sim.setLearning(true, learningRate);
       nestSeed = m.run.seed;
       sim.setUnderground(nestSeed, nestWorkers);
+      resetGrids();
       staticVersion = sim.staticVersion();
       controllerName = sim.controllerName();
       inRate = outRate = prevSourced = prevDrained = 0;
@@ -200,9 +220,14 @@ function handle(m: ToSimWorker): void {
     case 'play':
       start();
       break;
+    case 'watchAnt':
+      watchedAnt = m.ant;
+      if (!running) sendFrame();
+      break;
     case 'underground':
       nestWorkers = m.workers;
       sim?.setUnderground(nestSeed, nestWorkers);
+      resetGrids();
       sendFrame();
       break;
     case 'pause':

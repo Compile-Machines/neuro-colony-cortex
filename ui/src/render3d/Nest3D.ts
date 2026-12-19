@@ -4,22 +4,19 @@ import { createAntGeometry, createAntMaterial } from './antModel';
 
 /** World units per underground cell. */
 const CS = 0.5;
-/** Texture pixels per world unit on the cut face. */
-const PX = 8;
-/** Extra soil shown above the nest's ground level (where the terrain is higher). */
-const ABOVE = 4;
+/** Thickness of the soil block (the engine's nest is a 2D slice; this gives it a body). */
+const T = 2.2;
 const MAX_WORKERS = 400;
+const MAX_LOOSE = 1500;
 const GAIT_PER_UNIT = 24;
 
-const SOIL = [
-  [0, 0, 0],
-  [112, 80, 54],
-  [92, 64, 43],
-  [74, 51, 35],
-];
-const ROCK = [104, 99, 92];
-const TUNNEL = [30, 22, 16];
-const SPOIL = [140, 104, 72];
+type RGB = [number, number, number];
+/** Screen (sRGB) colours, converted to the linear values vertex colours need. */
+const lin = (c: RGB): RGB => c.map((v) => Math.pow(v, 2.2)) as RGB;
+const SOIL: RGB[] = [lin([0.43, 0.31, 0.21]), lin([0.37, 0.26, 0.18]), lin([0.3, 0.21, 0.15])];
+const ROCK: RGB = lin([0.5, 0.48, 0.45]);
+/** Back wall of a tunnel: dark, so the tunnels read as hollow. */
+const BACK: RGB = lin([0.1, 0.075, 0.055]);
 
 function grain(i: number): number {
   let h = Math.imul(i ^ 0x5bd1e995, 0x27d4eb2d);
@@ -28,235 +25,179 @@ function grain(i: number): number {
 }
 
 /**
- * The nest in 3D: a cutaway through the world at the nest entrance. Everything in front of the
- * cut is hidden (clipping plane); the cut face shows the soil and the real tunnels, the nest
- * workers walk in them as 3D ants, and the spoil mound they built stands on the surface.
- * All of it is drawn from the engine's underground state.
+ * The nest in 3D, in place under the entrance: a block of soil with the real tunnels carved into
+ * it (open to the front, with a back wall, like an ant farm), rocks, loose pellets, and the ants
+ * that are down there. Shown with the ground made see-through so the camera can look and move
+ * below the surface. Everything is drawn from the engine's underground state.
  */
 export class Nest3D {
   readonly group = new THREE.Group();
-  /** Keeps what is behind the cut (z <= nest z). */
-  readonly clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
-  private face: THREE.Mesh | null = null;
-  private canvas = document.createElement('canvas');
-  private ctx = this.canvas.getContext('2d')!;
-  private texture = new THREE.CanvasTexture(this.canvas);
-  private img: ImageData | null = null;
-  private mound: THREE.Mesh | null = null;
-  private moundTotal = -1;
+  private block: THREE.Mesh | null = null;
+  /** Unlit: the faces carry their own shading, so the front of the nest is readable from any light. */
+  private blockMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  private builtFor = -1;
   private workers: THREE.InstancedMesh;
   private gait: THREE.InstancedBufferAttribute;
   private pellets: THREE.InstancedMesh;
+  private loose: THREE.InstancedMesh;
   private last = { x: new Float32Array(MAX_WORKERS), y: new Float32Array(MAX_WORKERS) };
   private tmp = new THREE.Object3D();
-  /** Nest entrance in world units, ground height there, and the face's x range. */
-  private at = { x: 0, z: 0, ground: 0, left: 0, right: 0, depth: 0 };
-  private heightAt: (x: number, y: number) => number = () => 0;
+  /** Nest entrance in world units and ground height there. */
+  private at = { x: 0, z: 0, ground: 0 };
   private on = false;
+  private lastFrame: UndergroundFrame | null = null;
 
   constructor() {
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 4;
     const geo = createAntGeometry();
     this.gait = new THREE.InstancedBufferAttribute(new Float32Array(MAX_WORKERS), 1);
     this.gait.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aGait', this.gait);
     this.workers = new THREE.InstancedMesh(geo, createAntMaterial(), MAX_WORKERS);
-    this.workers.count = 0;
-    this.workers.frustumCulled = false;
-    this.pellets = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.09, 0), new THREE.MeshStandardMaterial({ color: 0xb08860, roughness: 1 }), MAX_WORKERS);
-    this.pellets.count = 0;
-    this.pellets.frustumCulled = false;
-    this.group.add(this.workers, this.pellets);
+    const pelletMat = new THREE.MeshStandardMaterial({ color: 0xb08860, roughness: 1, flatShading: true });
+    this.pellets = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.09, 0), pelletMat, MAX_WORKERS);
+    this.loose = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.11, 0), pelletMat, MAX_LOOSE);
+    for (const m of [this.workers, this.pellets, this.loose]) {
+      m.count = 0;
+      m.frustumCulled = false;
+    }
+    this.group.add(this.workers, this.pellets, this.loose);
     this.group.visible = false;
   }
 
   /** Where the nest is in the world (called when the world is rebuilt). */
-  place(nestX: number, nestZ: number, worldWidth: number, heightAt: (x: number, y: number) => number): void {
-    this.heightAt = heightAt;
-    this.at.x = nestX;
-    this.at.z = nestZ;
-    this.at.ground = heightAt(nestX, nestZ);
-    this.at.left = 0;
-    this.at.right = worldWidth;
-    this.clip.constant = nestZ;
-    this.face?.geometry.dispose();
-    if (this.face) this.group.remove(this.face);
-    this.face = null;
-    this.moundTotal = -1;
+  place(nestX: number, nestZ: number, _worldWidth: number, heightAt: (x: number, y: number) => number): void {
+    this.at = { x: nestX, z: nestZ, ground: heightAt(nestX, nestZ) };
+    this.builtFor = -1;
   }
 
   setVisible(on: boolean): void {
     this.on = on;
-    this.group.visible = on;
+    this.group.visible = on && !!this.lastFrame;
   }
 
-  /** Camera position and target that look straight at the cut face. */
-  viewpoint(): { pos: THREE.Vector3; target: THREE.Vector3 } {
-    const d = this.at.depth || 14;
-    const target = new THREE.Vector3(this.at.x, this.at.ground - d * 0.35, this.at.z);
-    return { target, pos: new THREE.Vector3(this.at.x + 4, this.at.ground + 4, this.at.z + 34) };
+  /** A view from the front and a little above that fits the whole nest in `camera`'s view. */
+  viewpoint(camera: THREE.PerspectiveCamera): { pos: THREE.Vector3; target: THREE.Vector3 } {
+    const u = this.lastFrame;
+    const w = u ? u.width * CS : 48, h = u ? (u.height - u.ground) * CS : 27;
+    const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    // Fit the depth; fit the width too unless the panel is narrow (then the sides are cropped).
+    const fitH = h / 2 / t;
+    const d = Math.max(fitH, Math.min(w / 2 / (t * camera.aspect), fitH * 1.5)) * 1.08;
+    const target = new THREE.Vector3(this.at.x, this.at.ground - h * 0.45, this.at.z);
+    return { target, pos: new THREE.Vector3(this.at.x + d * 0.12, target.y + d * 0.22, this.at.z + d) };
+  }
+
+  private cx(u: UndergroundFrame, x: number): number {
+    return this.at.x + (x - u.entranceX) * CS;
+  }
+  private cy(u: UndergroundFrame, y: number): number {
+    return this.at.ground - (y - u.ground) * CS;
+  }
+
+  /** Where colony ant `id` is drawn, while it is underground (else null). */
+  antPosition(id: number): THREE.Vector3 | null {
+    const u = this.lastFrame;
+    if (!u) return null;
+    const i = u.antIds.indexOf(id);
+    if (i < 0) return null;
+    return new THREE.Vector3(this.cx(u, u.antX[i]), this.cy(u, u.antY[i]), this.at.z - T / 2 + 0.1);
   }
 
   update(u: UndergroundFrame | null): void {
-    if (!u) {
-      this.group.visible = false;
-      return;
-    }
-    this.group.visible = this.on;
-    const left = Math.min(0, this.at.x - u.entranceX * CS);
-    const right = Math.max(this.at.right, this.at.x + (u.width - u.entranceX) * CS);
-    const depth = (u.height - u.ground) * CS;
-    if (!this.face || left !== this.at.left || depth !== this.at.depth) this.buildFace(left, right, depth);
-    this.updateMound(u);
-    if (!this.on) return;
-    this.paint(u);
+    this.lastFrame = u;
+    this.group.visible = this.on && !!u;
+    if (!u || !this.on) return;
+    // The block changes only when a cell is dug open.
+    if (u.stats.openCells !== this.builtFor) this.buildBlock(u);
+    this.updateLoose(u);
     this.updateWorkers(u);
   }
 
-  /** The cut face: follows the terrain along its top edge, goes down to the nest's depth. */
-  private buildFace(left: number, right: number, depth: number): void {
-    this.at.left = left;
-    this.at.right = right;
-    this.at.depth = depth;
-    if (this.face) {
-      this.group.remove(this.face);
-      this.face.geometry.dispose();
+  /** Soil cells as solid voxels; faces only where soil meets a tunnel or the block's outside. */
+  private buildBlock(u: UndergroundFrame): void {
+    this.builtFor = u.stats.openCells;
+    if (this.block) {
+      this.group.remove(this.block);
+      this.block.geometry.dispose();
     }
-    const cols = Math.ceil(right - left) + 1;
-    const pos: number[] = [], uv: number[] = [], idx: number[] = [];
-    const H = depth + ABOVE;
-    for (let i = 0; i < cols; i++) {
-      const x = left + i;
-      const top = Math.min(this.heightAt(Math.max(0.5, Math.min(this.at.right - 0.5, x)), this.at.z), this.at.ground + ABOVE);
-      const u = i / (cols - 1);
-      pos.push(x, top, this.at.z, x, this.at.ground - depth, this.at.z);
-      uv.push(u, 1 - (this.at.ground + ABOVE - top) / H, u, 0);
-      if (i) {
-        const a = (i - 1) * 2;
-        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    const pos: number[] = [], col: number[] = [], nrm: number[] = [];
+    const quad = (p: number[][], n: number[], c: RGB, g: number) => {
+      for (const k of [0, 1, 2, 0, 2, 3]) {
+        pos.push(...p[k]);
+        nrm.push(...n);
+        col.push(c[0] * (1 + g), c[1] * (1 + g), c[2] * (1 + g));
       }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    this.canvas.width = Math.ceil((right - left) * PX);
-    this.canvas.height = Math.ceil(H * PX);
-    this.img = null;
-    this.face = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: this.texture, roughness: 1, side: THREE.DoubleSide }));
-    this.face.receiveShadow = true;
-    this.group.add(this.face);
-    this.paintBackground();
-  }
-
-  /** Plain layered soil across the whole face (the nest is painted over it). */
-  private paintBackground(): void {
-    const { width: w, height: h } = this.canvas;
-    const img = this.ctx.createImageData(w, h);
-    for (let y = 0; y < h; y++) {
-      const d = y / PX - ABOVE;
-      const c = SOIL[d < 4 ? 1 : d < 13 ? 2 : 3];
-      for (let x = 0; x < w; x++) {
-        const o = (y * w + x) * 4, g = grain(y * w + x) * 8;
-        img.data[o] = c[0] + g;
-        img.data[o + 1] = c[1] + g;
-        img.data[o + 2] = c[2] + g;
-        img.data[o + 3] = 255;
-      }
-    }
-    this.ctx.putImageData(img, 0, 0);
-    this.img = img;
-  }
-
-  /** Paint the nest's cells (CS * PX pixels each) onto the face. */
-  private paint(u: UndergroundFrame): void {
-    if (!this.img) return;
-    const px = this.img.data, w = this.canvas.width, P = CS * PX;
-    const x0 = (this.at.x - u.entranceX * CS - this.at.left) * PX, y0 = ABOVE * PX;
+    };
+    const solid = (x: number, y: number) => x >= 0 && x < u.width && y >= u.ground && y < u.height && u.grid[y * u.width + x] !== 0;
+    const zf = this.at.z + T / 2, zb = this.at.z - T / 2;
     for (let y = u.ground; y < u.height; y++) {
+      const d = y - u.ground;
+      const layer = SOIL[d < 8 ? 0 : d < 26 ? 1 : 2];
       for (let x = 0; x < u.width; x++) {
-        const i = y * u.width + x, s = u.soil[i];
-        let c: number[];
-        if (s === 0) {
-          const p = u.pheromone[i], a = Math.min(0.55, p / (p + 3));
-          c = TUNNEL.map((v, k) => v + ([170, 120, 50][k] - v) * a);
-          if (u.loose[i]) c = c.map((v, k) => v + (SPOIL[k] - v) * Math.min(0.8, u.loose[i] * 0.22));
-        } else c = s === UG_ROCK ? ROCK : SOIL[Math.min(3, s)];
-        const amp = s === 0 ? 3 : 8;
-        const bx = Math.round(x0 + x * P), by = Math.round(y0 + (y - u.ground) * P);
-        for (let sy = 0; sy < P; sy++) {
-          const yy = by + sy;
-          for (let sx = 0; sx < P; sx++) {
-            const xx = bx + sx;
-            if (xx < 0 || xx >= w) continue;
-            const o = (yy * w + xx) * 4, g = grain(yy * w + xx) * amp;
-            px[o] = c[0] + g;
-            px[o + 1] = c[1] + g;
-            px[o + 2] = c[2] + g;
-          }
+        const i = y * u.width + x;
+        const x0 = this.cx(u, x), x1 = x0 + CS, y0 = this.cy(u, y), y1 = y0 - CS;
+        const g = grain(i) * 0.08;
+        if (!solid(x, y)) {
+          // Tunnel: only its back wall.
+          quad([[x0, y0, zb], [x0, y1, zb], [x1, y1, zb], [x1, y0, zb]], [0, 0, 1], BACK, g);
+          continue;
         }
+        const c = u.grid[i] === UG_ROCK ? ROCK : layer;
+        quad([[x0, y0, zf], [x0, y1, zf], [x1, y1, zf], [x1, y0, zf]], [0, 0, 1], c, g);
+        quad([[x0, y0, zb], [x1, y0, zb], [x1, y1, zb], [x0, y1, zb]], [0, 0, -1], c, g);
+        if (!solid(x - 1, y)) quad([[x0, y0, zb], [x0, y1, zb], [x0, y1, zf], [x0, y0, zf]], [-1, 0, 0], c, g - 0.15);
+        if (!solid(x + 1, y)) quad([[x1, y0, zf], [x1, y1, zf], [x1, y1, zb], [x1, y0, zb]], [1, 0, 0], c, g - 0.15);
+        if (!solid(x, y - 1)) quad([[x0, y0, zb], [x0, y0, zf], [x1, y0, zf], [x1, y0, zb]], [0, 1, 0], c, g + 0.1);
+        if (!solid(x, y + 1)) quad([[x0, y1, zf], [x0, y1, zb], [x1, y1, zb], [x1, y1, zf]], [0, -1, 0], c, g - 0.25);
       }
     }
-    this.ctx.putImageData(this.img, 0, 0);
-    this.texture.needsUpdate = true;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    this.block = new THREE.Mesh(geo, this.blockMat);
+    this.block.receiveShadow = true;
+    this.group.add(this.block);
   }
 
-  /** The spoil mound on the surface, turned around the entrance from its cross-section. */
-  private updateMound(u: UndergroundFrame): void {
-    let total = 0;
-    for (const m of u.mound) total += m;
-    if (Math.abs(total - this.moundTotal) < 3 && this.mound) return;
-    this.moundTotal = total;
-    if (this.mound) {
-      this.group.parent?.remove(this.mound);
-      this.mound.geometry.dispose();
-      this.mound = null;
+  private updateLoose(u: UndergroundFrame): void {
+    const t = this.tmp;
+    let n = 0;
+    for (let i = 0; i < u.loose.length && n < MAX_LOOSE; i++) {
+      for (let k = 0; k < u.loose[i] && n < MAX_LOOSE; k++) {
+        const x = i % u.width, y = Math.floor(i / u.width);
+        t.position.set(this.cx(u, x + 0.3 + 0.4 * ((k * 0.37) % 1)), this.cy(u, y + 0.85), this.at.z - T / 2 + 0.2 + ((k * 0.61) % 1) * (T - 0.4));
+        t.rotation.set(k, i % 7, 0);
+        t.scale.setScalar(1);
+        t.updateMatrix();
+        this.loose.setMatrixAt(n++, t.matrix);
+      }
     }
-    if (total < 1) return;
-    const pts: THREE.Vector2[] = [new THREE.Vector2(0.95, 0)];
-    const ex = u.entranceX;
-    for (let r = 1; r < u.width / 2; r++) {
-      const l = u.mound[ex - 1 - r] ?? 0, rr = u.mound[ex + r] ?? 0;
-      const hgt = ((l + rr) / 2 / 3) * CS;
-      pts.push(new THREE.Vector2(0.95 + r * CS, hgt));
-      if (hgt <= 0 && r > 2) break;
-    }
-    const geo = new THREE.LatheGeometry(pts, 40);
-    this.mound = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x8c6848, roughness: 1, side: THREE.DoubleSide }));
-    this.mound.position.set(this.at.x, this.at.ground + 0.02, this.at.z);
-    this.mound.castShadow = this.mound.receiveShadow = true;
-    // The mound is part of the surface: it stays visible with or without the cutaway.
-    this.mound.userData.surface = true;
-    this.group.parent?.add(this.mound);
-  }
-
-  /** The surface mound mesh (so the world can clip it with the rest of the surface). */
-  moundMesh(): THREE.Mesh | null {
-    return this.mound;
+    this.loose.count = n;
+    this.loose.instanceMatrix.needsUpdate = true;
   }
 
   private updateWorkers(u: UndergroundFrame): void {
     const t = this.tmp, n = Math.min(MAX_WORKERS, u.workers);
     const gait = this.gait.array as Float32Array;
+    const z = this.at.z - T / 2 + 0.1;
     let carried = 0;
     for (let a = 0; a < n; a++) {
-      const x = this.at.x + (u.antX[a] - u.entranceX) * CS;
-      const y = this.at.ground - (u.antY[a] - u.ground) * CS;
+      const x = this.cx(u, u.antX[a]);
+      const y = this.cy(u, u.antY[a]);
       const moved = Math.hypot(x - this.last.x[a], y - this.last.y[a]);
       if (moved < 2) gait[a] = (gait[a] + moved * GAIT_PER_UNIT) % (Math.PI * 200);
       this.last.x[a] = x;
       this.last.y[a] = y;
       const h = u.antHeading[a];
-      // Walking on the cut face: back toward the viewer, heading within the face.
-      t.position.set(x, y, this.at.z + 0.12);
+      // On the back wall of the tunnel, facing out, heading within the wall.
+      t.position.set(x, y, z);
       t.rotation.set(Math.PI / 2, 0, -h, 'ZXY');
       t.scale.setScalar(0.55);
       t.updateMatrix();
       this.workers.setMatrixAt(a, t.matrix);
       if (u.antCarry[a]) {
-        t.position.set(x + Math.cos(h) * 0.32, y - Math.sin(h) * 0.32, this.at.z + 0.18);
+        t.position.set(x + Math.cos(h) * 0.32, y - Math.sin(h) * 0.32, z + 0.08);
         t.scale.setScalar(1);
         t.updateMatrix();
         this.pellets.setMatrixAt(carried++, t.matrix);
@@ -270,10 +211,10 @@ export class Nest3D {
   }
 
   dispose(): void {
-    this.face?.geometry.dispose();
-    this.mound?.geometry.dispose();
-    this.texture.dispose();
+    this.block?.geometry.dispose();
+    this.blockMat.dispose();
     this.workers.geometry.dispose();
     this.pellets.geometry.dispose();
+    this.loose.geometry.dispose();
   }
 }

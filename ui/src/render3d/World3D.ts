@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Carry, Material } from '../engine/constants';
+import { onSurface } from '../render/worldRenderer';
 import { JOB_COLORS, type Layers } from '../render/worldRenderer';
 import { AntEvent } from '../engine/engine';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
@@ -30,6 +31,8 @@ function hash01(i: number, salt: number): number {
   h ^= h >>> 16;
   return (h >>> 0) / 4294967296;
 }
+
+export type FollowMode = 'off' | 'chase' | 'above';
 
 export type Interaction =
   | { mode: 'inspect' }
@@ -100,6 +103,7 @@ export class World3D {
   private food: THREE.InstancedMesh | null = null;
   private twigs: THREE.InstancedMesh | null = null;
   private pebbles: THREE.InstancedMesh | null = null;
+  private soilHeaps: THREE.InstancedMesh | null = null;
 
   private ants: THREE.InstancedMesh;
   private gaitAttr: THREE.InstancedBufferAttribute;
@@ -132,11 +136,19 @@ export class World3D {
   private downAt: { x: number; y: number } | null = null;
   private selected: number | null = null;
   private follow = false;
+  private followMode: FollowMode = 'off';
+  /** The cutaway was opened to follow an ant underground (and closes when it comes up). */
+  private autoCutaway = false;
+  /** Fires when the cutaway opens or closes by itself, so the toolbar can show it. */
+  onCutawayChange: ((on: boolean) => void) | null = null;
   private marker: THREE.Mesh;
   /** The nest underground, shown as a cutaway through the world at the entrance. */
   private nest3d = new Nest3D();
   private cutaway = false;
-  private clipOn = false;
+  private xrayOn = false;
+  private sky: THREE.Texture | null = null;
+  private underBg = new THREE.Color(0x1b1713);
+  private groundPlane: THREE.Mesh | null = null;
   private savedView: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private scenery = new THREE.Group();
 
@@ -149,9 +161,9 @@ export class World3D {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.85;
-    this.renderer.localClippingEnabled = true;
 
-    this.scene.background = skyTexture();
+    this.sky = skyTexture();
+    this.scene.background = this.sky;
     this.scene.fog = new THREE.Fog(0xdfe8ee, 180, 520);
     this.scene.add(new THREE.HemisphereLight(0xd6e8ff, 0x8a7354, 1.5));
     const sun = new THREE.DirectionalLight(0xfff3e0, 2.6);
@@ -201,6 +213,7 @@ export class World3D {
     twig.rotateX(Math.PI / 2);
     this.carried[Carry.Twig] = this.instanced(twig, new THREE.MeshStandardMaterial({ color: 0x9a6a3a, roughness: 0.9 }), MAX_ANTS);
     this.carried[Carry.Pebble] = this.instanced(new THREE.DodecahedronGeometry(0.15, 0), new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.8 }), MAX_ANTS);
+    this.carried[Carry.Soil] = this.instanced(new THREE.DodecahedronGeometry(0.11, 0), new THREE.MeshStandardMaterial({ color: 0x8a5f3c, roughness: 1, flatShading: true }), MAX_ANTS);
 
     // Brush outline (paint tools) and selected-ant marker.
     const br = new THREE.RingGeometry(0.92, 1, 48);
@@ -268,15 +281,20 @@ export class World3D {
     }
     tg.setAttribute('color', new THREE.BufferAttribute(this.baseColors.slice(), 3));
     this.terrain = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
+    this.xrayOn = false;
     this.terrain.receiveShadow = true;
     this.staticGroup.add(this.terrain);
 
     // Water surface: same grid, dry vertices sink below the ground.
     const wg = gridGeometry(W, H);
     (wg.attributes.position as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+    // Per-vertex alpha: dry vertices are fully clear (they matter when the ground is see-through).
+    const wc = new THREE.BufferAttribute(new Float32Array(wg.attributes.position.count * 4).fill(1), 4);
+    wc.setUsage(THREE.DynamicDrawUsage);
+    wg.setAttribute('color', wc);
     this.water = new THREE.Mesh(
       wg,
-      new THREE.MeshStandardMaterial({ color: 0x2a7fd6, transparent: true, opacity: 0.78, roughness: 0.12, metalness: 0.15 }),
+      new THREE.MeshStandardMaterial({ color: 0x2a7fd6, transparent: true, opacity: 0.78, roughness: 0.12, metalness: 0.15, vertexColors: true }),
     );
     this.water.receiveShadow = true;
     this.staticGroup.add(this.water);
@@ -322,6 +340,9 @@ export class World3D {
     const pebGeo = new THREE.DodecahedronGeometry(0.3, 0);
     pebGeo.scale(1, 0.7, 1);
     this.pebbles = this.instanced(pebGeo, new THREE.MeshStandardMaterial({ color: 0xa9adb5, roughness: 0.75, flatShading: true }), n * 3);
+    // Soil piles: one low heap per cell, taller with each pellet put down there.
+    const heapGeo = new THREE.SphereGeometry(0.62, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+    this.soilHeaps = this.instanced(heapGeo, new THREE.MeshStandardMaterial({ color: 0x8c6646, roughness: 1, flatShading: true }), n);
 
     this.buildScenery(W, H);
 
@@ -351,6 +372,8 @@ export class World3D {
     ground.position.set(W / 2, -0.4, H / 2);
     ground.receiveShadow = true;
     this.scenery.add(ground);
+    this.groundPlane = ground;
+    this.xrayOn = false;
 
     const hillMat = [0x5f9447, 0x4c7f3a, 0x77a85a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6e4b2e, roughness: 1 });
@@ -393,7 +416,7 @@ export class World3D {
   }
 
   private clearStatic(): void {
-    for (const m of [this.food, this.twigs, this.pebbles]) {
+    for (const m of [this.food, this.twigs, this.pebbles, this.soilHeaps]) {
       if (m) { this.scene.remove(m); m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
     }
     this.staticGroup.traverse((o) => {
@@ -414,7 +437,7 @@ export class World3D {
   }
 
   draw(f: LiveFrame, layers: Layers): void {
-    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles) return;
+    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles || !this.soilHeaps) return;
     this.nest3d.update(f.underground);
     const W = this.width, n = W * this.height;
 
@@ -443,16 +466,20 @@ export class World3D {
     if (layers.water) {
       const wp = this.water.geometry.attributes.position as THREE.BufferAttribute;
       const pa = wp.array as Float32Array;
+      const wa = this.water.geometry.attributes.color as THREE.BufferAttribute;
+      const ca = wa.array as Float32Array;
       for (let i = 0; i < n; i++) {
         const d = f.water[i];
         pa[i * 3 + 1] = d > 0.004 ? this.heights[i] + d * HS + 0.03 : this.heights[i] - 0.25;
+        ca[i * 4 + 3] = d > 0.004 ? 1 : 0;
       }
       wp.needsUpdate = true;
+      wa.needsUpdate = true;
       this.water.geometry.computeVertexNormals();
     }
 
     // Food and building material.
-    let nf = 0, nt = 0, np = 0;
+    let nf = 0, nt = 0, np = 0, ns = 0;
     const t = this.tmp;
     for (let i = 0; i < n; i++) {
       const fc = f.food[i], mc = f.materialCount[i];
@@ -465,6 +492,14 @@ export class World3D {
         t.scale.setScalar(s);
         t.updateMatrix();
         this.food.setMatrixAt(nf++, t.matrix);
+      }
+      if (mc && f.materialType[i] === Material.Soil) {
+        t.position.set(x, g - 0.02, z);
+        t.rotation.set(0, hash01(i, 6) * Math.PI, 0);
+        t.scale.set(0.85 + mc * 0.04, 0.18 + mc * 0.16, 0.85 + mc * 0.04);
+        t.updateMatrix();
+        this.soilHeaps.setMatrixAt(ns++, t.matrix);
+        continue;
       }
       for (let k = 0; k < mc; k++) {
         t.scale.setScalar(1);
@@ -481,7 +516,7 @@ export class World3D {
         }
       }
     }
-    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np]] as const) {
+    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np], [this.soilHeaps, ns]] as const) {
       m.count = c;
       m.instanceMatrix.needsUpdate = true;
     }
@@ -530,14 +565,17 @@ export class World3D {
   setCutaway(on: boolean): void {
     if (on === this.cutaway) return;
     this.cutaway = on;
+    this.autoCutaway = false;
+    this.onCutawayChange?.(on);
     this.nest3d.setVisible(on);
     this.nest3d.update(this.frame?.underground ?? null);
     if (on) {
       this.savedView = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
-      const v = this.nest3d.viewpoint();
+      const v = this.nest3d.viewpoint(this.camera);
       this.camera.position.copy(v.pos);
       this.controls.target.copy(v.target);
-      this.controls.maxPolarAngle = 1.75;
+      // Free to look up at the nest from below the ground.
+      this.controls.maxPolarAngle = Math.PI - 0.05;
     } else {
       this.controls.maxPolarAngle = 1.45;
       if (this.savedView) {
@@ -548,30 +586,31 @@ export class World3D {
     this.controls.update();
   }
 
-  /** Clip everything except the nest cut itself to the far side of the cut (or unclip). */
-  private applyClip(): void {
+  /** "Show nest": the ground turns see-through (X-ray) so the nest under it can be seen, and the
+   *  camera may go below the surface. Only ground surfaces change; everything else stays solid. */
+  private applyXray(): void {
     const on = this.cutaway && !!this.frame?.underground;
-    if (!on && !this.clipOn) return;
-    this.clipOn = on;
-    const planes = on ? [this.nest3d.clip] : [];
-    this.scene.traverse((o) => {
-      if (o.parent === this.nest3d.group) return;
-      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-      if (!m) return;
-      for (const mat of Array.isArray(m) ? m : [m]) {
-        if (mat.clippingPlanes?.length !== planes.length) {
-          mat.clippingPlanes = planes;
-          mat.clipShadows = on;
-          mat.needsUpdate = true;
-        }
-      }
-    });
+    if (on === this.xrayOn) return;
+    this.xrayOn = on;
+    // Seen through the ground, a bright sky would read as holes; underground is dark.
+    this.scene.background = on ? this.underBg : this.sky;
+    if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.set(on ? 0x1b1713 : 0xdfe8ee);
+    // Trees and hills would stand between the camera and the nest.
+    for (const o of this.scenery.children) if (o !== this.groundPlane) o.visible = !on;
+    for (const m of [this.terrain?.material, this.groundPlane?.material]) {
+      if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+      m.transparent = on;
+      m.opacity = on ? 0.22 : 1;
+      m.depthWrite = !on;
+      m.side = on ? THREE.DoubleSide : THREE.FrontSide;
+      m.needsUpdate = true;
+    }
   }
 
   private loop(): void {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    this.applyClip();
+    this.applyXray();
     this.updateAnts();
     this.updateFollow();
     this.controls.update();
@@ -584,10 +623,10 @@ export class World3D {
     const alpha = Math.min(1, (performance.now() - this.frameAt) / this.frameGap);
     const t = this.tmp;
     const gait = this.gaitAttr.array as Float32Array;
-    const counts: Record<number, number> = { [Carry.Food]: 0, [Carry.Twig]: 0, [Carry.Pebble]: 0 };
+    const counts: Record<number, number> = { [Carry.Food]: 0, [Carry.Twig]: 0, [Carry.Pebble]: 0, [Carry.Soil]: 0 };
     let visible = 0;
     for (let a = 0; a < this.antCount; a++) {
-      if (!f.antAlive[a]) continue;
+      if (!onSurface(f, a)) continue;
       const x = this.prev.x[a] + (this.cur.x[a] - this.prev.x[a]) * alpha;
       const y = this.prev.y[a] + (this.cur.y[a] - this.prev.y[a]) * alpha;
       let dh = this.cur.h[a] - this.prev.h[a];
@@ -627,9 +666,9 @@ export class World3D {
         m.setMatrixAt(counts[carry]++, t.matrix);
       }
     }
-    // Dead ants (later stages) are hidden by a zero-scale matrix.
+    // Removed ants, and ants down in the nest, are hidden by a zero-scale matrix.
     for (let a = 0; a < visible; a++) {
-      if (!f.antAlive[a]) {
+      if (!onSurface(f, a)) {
         t.scale.setScalar(0);
         t.updateMatrix();
         this.ants.setMatrixAt(a, t.matrix);
@@ -640,7 +679,7 @@ export class World3D {
     this.ants.instanceMatrix.needsUpdate = true;
     this.jobRings.instanceMatrix.needsUpdate = true;
     this.gaitAttr.needsUpdate = true;
-    for (const k of [Carry.Food, Carry.Twig, Carry.Pebble]) {
+    for (const k of [Carry.Food, Carry.Twig, Carry.Pebble, Carry.Soil]) {
       this.carried[k].count = counts[k];
       this.carried[k].instanceMatrix.needsUpdate = true;
     }
@@ -667,8 +706,10 @@ export class World3D {
     this.selected = ant;
   }
 
-  setFollow(on: boolean): void {
-    this.follow = on;
+  /** Camera follows the selected ant: from behind (chase), from above, or not at all. */
+  setFollow(mode: FollowMode): void {
+    this.follow = mode !== 'off';
+    this.followMode = mode;
   }
 
   /** Grid position under a screen point, or null if off the terrain. */
@@ -687,7 +728,7 @@ export class World3D {
     if (!f) return null;
     let best: number | null = null, bd = maxDist * maxDist;
     for (let a = 0; a < this.antCount; a++) {
-      if (!f.antAlive[a]) continue;
+      if (!onSurface(f, a)) continue;
       const dx = this.shown.x[a] - x, dy = this.shown.y[a] - y, d = dx * dx + dy * dy;
       if (d < bd) { bd = d; best = a; }
     }
@@ -748,16 +789,41 @@ export class World3D {
       this.marker.visible = false;
       return;
     }
+    // Following an ant that has gone down the entrance: open the cutaway and follow it in the
+    // cut; close it again when the ant comes back up (if it was opened for this).
+    const below = this.follow && f.underground?.below[a] ? this.nest3d.antPosition(a) : null;
+    if (below) {
+      if (!this.cutaway) {
+        this.setCutaway(true);
+        this.autoCutaway = true;
+      }
+      this.marker.visible = false;
+      this.camera.position.lerp(new THREE.Vector3(below.x, below.y + 1.5, below.z + 9), 0.08);
+      this.controls.target.lerp(below, 0.15);
+      return;
+    }
+    if (this.autoCutaway) {
+      this.autoCutaway = false;
+      this.setCutaway(false);
+    }
+    if (f.underground?.below[a]) {
+      this.marker.visible = false;
+      return;
+    }
     const x = this.shown.x[a], y = this.shown.y[a], h = this.shown.h[a];
     const g = this.heightAt(x, y);
     // In the chase view the ant is already centre-frame; the cone would block it.
     this.marker.visible = !this.follow;
     this.marker.position.set(x, g + 1.3 + Math.sin(performance.now() / 300) * 0.12, y);
-    if (this.follow) {
+    if (this.followMode === 'chase') {
       // Low chase camera behind the ant, like a close-up nature shot.
       const behind = new THREE.Vector3(x - Math.cos(h) * 3.2, g + 1.6, y - Math.sin(h) * 3.2);
       this.camera.position.lerp(behind, 0.06);
       this.controls.target.lerp(new THREE.Vector3(x, g + 0.3, y), 0.15);
+    } else if (this.followMode === 'above') {
+      // High camera that keeps the ant in the middle with its surroundings in view.
+      this.camera.position.lerp(new THREE.Vector3(x, g + 22, y + 9), 0.08);
+      this.controls.target.lerp(new THREE.Vector3(x, g, y), 0.15);
     }
   }
 

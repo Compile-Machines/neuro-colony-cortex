@@ -56,6 +56,9 @@ pub struct Ants {
     pub colony_signal: Vec<f32>,
     /// What happened to each ant this tick (bit flags from `event`): what rewards are computed from.
     pub events: Vec<u8>,
+    /// 1 while the ant is down in the nest. Its body is then in `Underground` and surface
+    /// sensing, acting and contacts skip it; its brain and memory are the same.
+    pub underground: Vec<u8>,
 }
 
 /// Things an ant can run into or do in one tick. Lessons attach rewards to these.
@@ -110,7 +113,34 @@ impl Ants {
             hidden: vec![0.0; count * N_HIDDEN],
             colony_signal: vec![0.0; count],
             events: vec![0; count],
+            underground: vec![0; count],
         }
+    }
+
+    /// Add one living ant (a newborn worker) at the end; returns its index. Everything else
+    /// that keeps per-ant state grows to match on its own (see `Simulation::add_ant`).
+    pub fn push(&mut self, x: f32, y: f32, heading: f32) -> usize {
+        let a = self.count;
+        self.count += 1;
+        self.x.push(x);
+        self.y.push(y);
+        self.heading.push(heading);
+        self.carrying.push(0);
+        self.job.push(0);
+        self.alive.push(1);
+        self.inputs.extend_from_slice(&[0.0; N_INPUTS]);
+        self.outputs.extend_from_slice(&[0.0; N_OUTPUTS]);
+        self.hidden.extend_from_slice(&[0.0; N_HIDDEN]);
+        self.colony_signal.push(0.0);
+        self.events.push(0);
+        self.underground.push(0);
+        a
+    }
+
+    /// Alive and above ground.
+    #[inline]
+    pub fn on_surface(&self, a: usize) -> bool {
+        self.alive[a] != 0 && self.underground[a] == 0
     }
 
     /// Place ants on random cells of nest 1, with random headings.
@@ -132,7 +162,7 @@ impl Ants {
 pub fn build_occupancy(w: &World, ants: &Ants, occ: &mut [u16]) {
     occ.fill(0);
     for a in 0..ants.count {
-        if ants.alive[a] == 0 {
+        if !ants.on_surface(a) {
             continue;
         }
         if let Some(c) = w.cell_at(ants.x[a], ants.y[a]) {
@@ -161,6 +191,9 @@ pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
         if ants.alive[a] == 0 {
             ants.inputs[o..o + N_INPUTS].fill(0.0);
             continue;
+        }
+        if ants.underground[a] != 0 {
+            continue; // sensed by Underground
         }
         let (x, y, h) = (ants.x[a], ants.y[a], ants.heading[a]);
         let inp = &mut ants.inputs[o..o + N_INPUTS];
@@ -211,7 +244,7 @@ pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
         inp[11] = match w.cell_at(x + ch, y + sh) {
             None => 1.0,
             Some(c) if w.wall[c] != 0 => 1.0,
-            Some(c) => f32::from(w.material_count[c]) / f32::from(MAX_STACK),
+            Some(c) => (f32::from(w.material_count[c]) / f32::from(MAX_STACK)).min(1.0),
         };
 
         inp[12] = ants.colony_signal[a];
@@ -223,7 +256,7 @@ pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
 pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
     for a in 0..ants.count {
         ants.events[a] = 0;
-        if ants.alive[a] == 0 {
+        if !ants.on_surface(a) {
             continue;
         }
         let mut ev = 0u8;
@@ -258,20 +291,27 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                         ev |= event::FOOD_DROPPED;
                     }
                 } else {
-                    let kind = if holding == carry::TWIG { material::TWIG } else { material::PEBBLE };
+                    let kind = match holding {
+                        carry::TWIG => material::TWIG,
+                        carry::SOIL => material::SOIL,
+                        _ => material::PEBBLE,
+                    };
                     // Drop in front if possible, else where the ant stands.
                     for c in [ahead, Some(here)].into_iter().flatten() {
                         if w.wall[c] != 0 || w.nest[c] != 0 {
                             continue;
                         }
                         let n = w.material_count[c];
-                        if n == 0 || (w.material_type[c] == kind && n < MAX_STACK) {
+                        if n == 0 || (w.material_type[c] == kind && n < max_stack(kind)) {
                             w.material_type[c] = kind;
                             w.material_count[c] = n + 1;
                             ants.carrying[a] = carry::NONE;
                             m.material_dropped += 1;
                             ev |= event::MATERIAL_DROPPED;
                             built = true;
+                            if kind == material::SOIL {
+                                crate::world::settle_soil(w, c);
+                            }
                             break;
                         }
                     }
@@ -287,7 +327,11 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                     break;
                 }
                 if w.material_count[c] != 0 {
-                    ants.carrying[a] = if w.material_type[c] == material::TWIG { carry::TWIG } else { carry::PEBBLE };
+                    ants.carrying[a] = match w.material_type[c] {
+                        material::TWIG => carry::TWIG,
+                        material::SOIL => carry::SOIL,
+                        _ => carry::PEBBLE,
+                    };
                     w.material_count[c] -= 1;
                     if w.material_count[c] == 0 {
                         w.material_type[c] = material::NONE;
@@ -304,7 +348,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                 if w.material_count[src] != 0 && dest != src && w.wall[dest] == 0 && w.nest[dest] == 0 {
                     let kind = w.material_type[src];
                     let n = w.material_count[dest];
-                    if n == 0 || (w.material_type[dest] == kind && n < MAX_STACK) {
+                    if n == 0 || (w.material_type[dest] == kind && n < max_stack(kind)) {
                         w.material_type[dest] = kind;
                         w.material_count[dest] = n + 1;
                         w.material_count[src] -= 1;

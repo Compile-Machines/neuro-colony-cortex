@@ -87,13 +87,27 @@ impl Colony {
         }
     }
 
+    /// Room for `n` ants (new workers are born during a run).
+    pub fn ensure(&mut self, n: usize) {
+        if self.potential.len() >= n {
+            return;
+        }
+        self.potential.resize(n, 0.0);
+        self.fired.resize(n, 0);
+        self.prev_fired.resize(n, 0);
+        self.refractory.resize(n, 0);
+        self.prev_hidden.resize(n * N_HIDDEN, 0.0);
+        self.degree.resize(n, 0);
+        self.cell_ants.resize(n, 0);
+    }
+
     /// Form links between touching ants, fade the rest.
     pub fn update_links(&mut self, w: &World, ants: &Ants) {
         // Bucket ants by cell (counting sort: deterministic order).
         self.cell_start.fill(0);
         let cell_of = |a: usize| w.cell_at(ants.x[a], ants.y[a]);
         for a in 0..ants.count {
-            if ants.alive[a] != 0 {
+            if ants.on_surface(a) {
                 if let Some(c) = cell_of(a) {
                     self.cell_start[c + 1] += 1;
                 }
@@ -104,7 +118,7 @@ impl Colony {
         }
         let mut fill = self.cell_start.clone();
         for a in 0..ants.count {
-            if ants.alive[a] != 0 {
+            if ants.on_surface(a) {
                 if let Some(c) = cell_of(a) {
                     self.cell_ants[fill[c] as usize] = a as u16;
                     fill[c] += 1;
@@ -119,7 +133,7 @@ impl Colony {
         let (width, height) = (w.width as i32, w.height as i32);
         let d2max = ENCOUNTER_DIST * ENCOUNTER_DIST;
         for a in 0..ants.count {
-            if ants.alive[a] == 0 {
+            if !ants.on_surface(a) {
                 continue;
             }
             let (x, y) = (ants.x[a], ants.y[a]);

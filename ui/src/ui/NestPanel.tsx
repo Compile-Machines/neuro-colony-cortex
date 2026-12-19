@@ -9,20 +9,25 @@ const LOG_ROWS = 12;
 const LOG_REFRESH_MS = 1000;
 
 function describe(e: UndergroundFrame['events'][number], ground: number): string {
-  const depth = Math.max(0, e.y - ground);
+  const depth = e.y;
+  void ground;
   switch (e.kind) {
     case UgEvent.Dug:
-      return `Worker ${e.ant} dug soil at depth ${depth}`;
-    case UgEvent.Dumped:
-      return `Worker ${e.ant} dumped a pellet on the mound`;
+      return `Ant ${e.ant} dug soil at depth ${depth}`;
+    case UgEvent.CarriedUp:
+      return `Ant ${e.ant} carried a pellet up and out`;
     case UgEvent.LeftLoose:
-      return `Worker ${e.ant} put a pellet down at depth ${depth}`;
+      return `Ant ${e.ant} put a pellet down at depth ${depth}`;
+    case UgEvent.WentDown:
+      return `Ant ${e.ant} went down the entrance`;
+    case UgEvent.CameUp:
+      return `Ant ${e.ant} came up empty-handed`;
     default:
-      return `Worker ${e.ant} picked up a loose pellet at depth ${depth}`;
+      return `Ant ${e.ant} picked up a loose pellet at depth ${depth}`;
   }
 }
 
-/** The underground nest: workers, what they have built, what each is doing, and a live log. */
+/** The underground nest: who is down there, what they have dug, where the soil went, and a live log. */
 export function NestPanel({
   nest, log, workers, setWorkers, showNest,
 }: {
@@ -50,25 +55,39 @@ export function NestPanel({
     if (log.length === 0) setView(log);
   }, [log]);
   // Building events first: digging and hauling out are what shape the nest.
-  const shown = view.filter((e) => e.kind === UgEvent.Dug || e.kind === UgEvent.Dumped).slice(-LOG_ROWS).reverse();
+  const shown = view.filter((e) => e.kind !== UgEvent.TookLoose).slice(-LOG_ROWS).reverse();
   return (
     <Panel title="Nest underground" aside={<button className="text-[13px] text-accent underline-offset-2 hover:underline" onClick={showNest}>Show</button>}>
       <p className="mb-3 text-xs text-muted">
-        Nest workers run the same brain as the foragers. Underground, soil straight ahead feels like food and the entrance is
-        home, so digging and hauling come from what the brain learned. No tunnel is programmed. A 2D slice, without gravity.
+        The same ants that forage walk into the entrance at the centre of the nest, each with its own brain. Underground, soil
+        straight ahead feels like food and the entrance is home, so digging and carrying soil up come from what each brain
+        learned. Soil brought up is put down wherever the ant decides: the mound is only that soil. No tunnel is programmed.
+        A 2D slice, without gravity.
       </p>
       <div className="mb-3 space-y-1.5">
-        <span className="block text-[13px] text-muted">Workers (a new nest)</span>
-        <Segmented label="Nest workers" value={String(workers)} onChange={(v) => setWorkers(Number(v))} options={WORKERS.map((v) => ({ value: v, label: v === '0' ? 'Off' : v }))} />
+        <span className="block text-[13px] text-muted">Room underground, ants at once (a new nest)</span>
+        <Segmented label="Room underground" value={String(workers)} onChange={(v) => setWorkers(Number(v))} options={WORKERS.map((v) => ({ value: v, label: v === '0' ? 'Off' : v }))} />
       </div>
       {nest && (
         <>
+          <Row label="Ants underground now" value={`${nest.stats.undergroundNow} of ${nest.colony}`} />
+          <Row label="Trips down, back up" value={`${nest.stats.wentDown.toLocaleString()}, ${nest.stats.cameUp.toLocaleString()}`} />
           <Row label="Soil dug" value={`${nest.stats.pelletsDug.toLocaleString()} pellets`} />
-          <Row label="Hauled out to the mound" value={nest.stats.pelletsDumped.toLocaleString()} />
+          <Row label="Carried up and out" value={nest.stats.pelletsCarriedUp.toLocaleString()} />
           <Row label="Tunnel and chamber area" value={`${nest.stats.openCells.toLocaleString()} cells`} />
           <Row label="Deepest point" value={`${nest.stats.maxDepth} cells down`} />
 
-          <h3 className="mt-4 mb-2 text-xs font-medium">What the workers are doing now</h3>
+          <h3 className="mt-4 mb-1 text-xs font-medium">Where the dug soil is</h3>
+          <Row label="On the surface (the mound)" value={nest.soil.surface.toLocaleString()} />
+          <Row label="In ants' jaws" value={nest.soil.held.toLocaleString()} />
+          <Row label="Left loose in tunnels" value={nest.soil.loose.toLocaleString()} />
+          <p className="mt-1 text-xs text-muted">
+            {nest.soil.surface + nest.soil.held + nest.soil.loose === nest.stats.pelletsDug
+              ? 'Adds up to the soil dug: no pellet appears or disappears.'
+              : 'Some soil left the count (removed ants or edits).'}
+          </p>
+
+          <h3 className="mt-4 mb-2 text-xs font-medium">What the ants underground are doing</h3>
           <div className="flex h-2 overflow-hidden rounded-full bg-sunken" aria-hidden="true">
             {nest.activity.map((n, i) => (n ? <div key={i} style={{ width: `${(n / Math.max(1, total)) * 100}%`, background: ACTIVITY_COLORS[i] }} /> : null))}
           </div>

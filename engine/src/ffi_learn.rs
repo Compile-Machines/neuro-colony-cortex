@@ -67,14 +67,57 @@ pub unsafe extern "C" fn sim_learning_stats(h: *mut Simulation) -> *const f64 {
     })
 }
 
-/// The colony brain's current genes (GENOME_LEN f32), or null without a neural brain.
+/// Genes (GENOME_LEN f32) of the sandbox's best ant: the one that earned the most reward with
+/// learning on, else the founding brain. Null without neural brains.
 ///
 /// # Safety
 /// `h` must be a live simulation. Valid until the next step.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_genome(h: *mut Simulation) -> *const f32 {
-    let s = unsafe { &*h };
-    s.controller.brain().map_or(core::ptr::null(), |b| b.genome().as_ptr())
+    let s = unsafe { &mut *h };
+    let Some(nc) = s.controller.as_neural() else { return core::ptr::null() };
+    match nc.best_ant() {
+        Some(a) if nc.learner.is_some() => nc.ant_brains[a].genome().as_ptr(),
+        _ => nc.brain.genome().as_ptr(),
+    }
+}
+
+/// Ant `ant`'s own brain: its expanded weights (EXPANDED_LEN f32, the layout in brain.rs), or null.
+///
+/// # Safety
+/// `h` must be a live simulation. Valid until the next step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ant_weights(h: *mut Simulation, ant: u32) -> *const f32 {
+    unsafe { &*h }.controller.ant_brain(ant as usize).map_or(core::ptr::null(), |b| b.weights().as_ptr())
+}
+
+/// [how far ant `ant`'s genes are from the founding brain (root mean square), its reward since
+/// learning started]. Zeros without neural brains.
+///
+/// # Safety
+/// `h` must be a live simulation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ant_brain_stats(h: *mut Simulation, ant: u32) -> *const f64 {
+    let s = unsafe { &mut *h };
+    let a = ant as usize;
+    let v = match s.controller.as_neural() {
+        Some(nc) if a < nc.ant_brains.len() => {
+            let (g, f) = (nc.ant_brains[a].genome(), nc.brain.genome());
+            let n = crate::brain::LEARNABLE;
+            let d = (g[..n].iter().zip(&f[..n]).map(|(x, y)| f64::from(x - y).powi(2)).sum::<f64>() / n as f64).sqrt();
+            let r = nc.learner.as_ref().and_then(|l| l.ant_total.get(a).copied()).unwrap_or(0.0);
+            [d, r]
+        }
+        _ => [0.0, 0.0],
+    };
+    ANT_STATS.with(|b| {
+        *b.borrow_mut() = v;
+        b.borrow().as_ptr()
+    })
+}
+
+thread_local! {
+    static ANT_STATS: RefCell<[f64; 2]> = const { RefCell::new([0.0; 2]) };
 }
 
 // ---------- supervised pretraining ----------
@@ -286,7 +329,8 @@ pub unsafe extern "C" fn evo_free(h: *mut Evolution) {
 
 // ---- Underground nest ----
 
-/// Switch the underground nest on with `workers` nest workers (fresh), or off with 0.
+/// Open a fresh underground nest with room for `workers` ants at once, or close it with 0.
+/// The ants themselves come from the colony, through the entrance.
 ///
 /// # Safety
 /// `h` must be a live handle.
@@ -297,23 +341,28 @@ pub unsafe extern "C" fn sim_underground(h: *mut Simulation, seed: u32, workers:
 
 /// Underground array ids, mirrored in TypeScript.
 pub mod ug_field {
-    /// u8 per cell: pellets of soil left (0 open, 255 rock)
+    /// u8 per cell (index (depth * L + z) * W + x): pellets of soil left (0 open, 255 rock)
     pub const SOIL: u32 = 0;
     /// u8 per cell: loose pellets lying there
     pub const LOOSE: u32 = 1;
     /// f32 per cell
     pub const PHEROMONE: u32 = 2;
-    /// f32 per column: spoil mound height in pellets
+    /// f32 per column: soil pellets on the surface above the column
     pub const MOUND: u32 = 3;
-    pub const ANT_X: u32 = 4;
-    pub const ANT_Y: u32 = 5;
-    pub const ANT_HEADING: u32 = 6;
-    /// u8 per worker: 1 while holding a pellet
+    /// f32 * 3 per ant: x, depth, z (cells)
+    pub const ANT_POS: u32 = 4;
+    /// f32 * 3 per ant: heading (unit vector, depth axis down)
+    pub const ANT_HEAD: u32 = 5;
+    /// f32 * 3 per ant: normal of the surface it stands on
+    pub const ANT_UP: u32 = 6;
+    /// u8 per ant: what it carries (constants::carry; SOIL while holding a pellet)
     pub const ANT_CARRYING: u32 = 7;
-    /// u8 per worker (underground::activity)
+    /// u8 per ant (underground::activity)
     pub const ANT_ACTIVITY: u32 = 8;
-    /// f32 per worker * 6: this tick's outputs (what its brain decided)
+    /// f32 per ant * 6: this tick's outputs (what its brain decided)
     pub const ANT_OUTPUTS: u32 = 9;
+    /// u8 per ant: 1 while it is underground (ant arrays are indexed like the colony's)
+    pub const ANT_PRESENT: u32 = 10;
 }
 
 /// Pointer to an underground array, or null when the underground is off.
@@ -322,18 +371,20 @@ pub mod ug_field {
 /// `h` must be a live handle. Valid until the underground is switched off or rebuilt.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_ug_ptr(h: *mut Simulation, id: u32) -> *const u8 {
-    let Some(u) = &unsafe { &*h }.underground else { return core::ptr::null() };
+    let s = unsafe { &*h };
+    let Some(u) = &s.underground else { return core::ptr::null() };
     match id {
         ug_field::SOIL => u.soil.as_ptr(),
         ug_field::LOOSE => u.loose.as_ptr(),
         ug_field::PHEROMONE => u.pheromone.as_ptr().cast(),
         ug_field::MOUND => u.mound.as_ptr().cast(),
-        ug_field::ANT_X => u.ants.x.as_ptr().cast(),
-        ug_field::ANT_Y => u.ants.y.as_ptr().cast(),
-        ug_field::ANT_HEADING => u.ants.heading.as_ptr().cast(),
-        ug_field::ANT_CARRYING => u.ants.carrying.as_ptr(),
+        ug_field::ANT_POS => u.pos.as_ptr().cast(),
+        ug_field::ANT_HEAD => u.head.as_ptr().cast(),
+        ug_field::ANT_UP => u.up.as_ptr().cast(),
+        ug_field::ANT_CARRYING => s.ants.carrying.as_ptr(),
         ug_field::ANT_ACTIVITY => u.activity.as_ptr(),
-        ug_field::ANT_OUTPUTS => u.ants.outputs.as_ptr().cast(),
+        ug_field::ANT_OUTPUTS => s.ants.outputs.as_ptr().cast(),
+        ug_field::ANT_PRESENT => s.ants.underground.as_ptr(),
         _ => core::ptr::null(),
     }
 }
@@ -345,20 +396,48 @@ pub unsafe extern "C" fn sim_ug_ptr(h: *mut Simulation, id: u32) -> *const u8 {
 /// `h` must be a live handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
-    let Some(u) = &mut unsafe { &mut *h }.underground else { return 0 };
+    let s = unsafe { &mut *h };
+    let Some(u) = &mut s.underground else { return 0 };
     let events = std::mem::take(&mut u.events);
+    let (loose, held, surface) = u.soil_accounted(&s.world, &s.ants);
     let j = serde_json::json!({
-        "width": crate::underground::WIDTH,
-        "height": crate::underground::HEIGHT,
-        "ground": crate::underground::GROUND,
+        "width": crate::underground::W,
+        "depth": crate::underground::D,
+        "length": crate::underground::L,
         "entranceX": u.entrance_x,
-        "workers": u.ants.count,
+        "entranceZ": u.entrance_z,
+        "version": u.version,
+        "capacity": u.capacity,
+        "colony": s.ants.count,
         "stats": u.stats,
-        "activity": u.activity_counts(),
+        "soil": { "loose": loose, "held": held, "surface": surface },
+        "activity": u.activity_counts(&s.ants),
         "activityNames": crate::underground::activity::NAMES,
         "events": events,
         "hash": u.hash(),
+        "queen": s.queen.as_ref().map(|q| serde_json::json!({
+            "pos": q.pos,
+            "heading": q.heading,
+            "stats": q.stats,
+            // Flat: x, depth, z, stage (0 egg, 1 larva, 2 pupa) per brood item.
+            "brood": q.brood.iter().flat_map(|b| [b.pos[0], b.pos[1], b.pos[2], f32::from(b.stage(s.tick))]).collect::<Vec<f32>>(),
+            "stageNames": crate::queen::STAGE_NAMES,
+            "rules": {
+                "layEvery": crate::queen::LAY_EVERY,
+                "eggCost": crate::queen::EGG_COST,
+                "stages": crate::queen::STAGES,
+            },
+        })),
     });
     set_out(j.to_string());
     1
+}
+
+/// The nest's soil version (bumped when soil or loose pellets change), or -1 without a nest.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ug_version(h: *mut Simulation) -> i32 {
+    unsafe { &*h }.underground.as_ref().map_or(-1, |u| u.version as i32)
 }

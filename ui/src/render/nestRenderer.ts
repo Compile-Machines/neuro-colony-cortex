@@ -40,6 +40,8 @@ export class NestRenderer {
   private zoom = NestRenderer.HOME_ZOOM;
   private center: { x: number; y: number } | null = null;
   private hover: number | null = null;
+  private selectedId: number | null = null;
+  private followSel = false;
   /** Recent digs and dumps, flashed briefly where they happened. */
   private flashes: { x: number; y: number; kind: number; at: number }[] = [];
   private raf = 0;
@@ -52,14 +54,14 @@ export class NestRenderer {
     this.frame = f;
     const now = performance.now();
     for (const e of f.events) {
-      if (e.kind === UgEvent.Dug || e.kind === UgEvent.Dumped) this.flashes.push({ x: e.x, y: e.y, kind: e.kind, at: now });
+      if (e.kind === UgEvent.Dug || e.kind === UgEvent.CarriedUp) this.flashes.push({ x: e.x, y: e.y + f.ground, kind: e.kind, at: now });
     }
     if (this.flashes.length > 300) this.flashes.splice(0, this.flashes.length - 300);
     this.paintCells(f);
     this.schedule();
   }
 
-  /** Worker under the pointer (or null), for the tooltip. */
+  /** Ant under the pointer (or null), for the tooltip. */
   setHover(clientX: number | null, clientY: number | null): void {
     const f = this.frame;
     this.hover = null;
@@ -79,8 +81,17 @@ export class NestRenderer {
     this.schedule();
   }
 
+  /** Colony id of the ant under the pointer, or null. */
   hovered(): number | null {
-    return this.hover;
+    const f = this.frame;
+    return f && this.hover !== null && this.hover < f.workers ? f.antIds[this.hover] : null;
+  }
+
+  /** The selected colony ant (ringed), and whether the view keeps it centred while it is down here. */
+  setSelected(id: number | null, follow: boolean): void {
+    this.selectedId = id;
+    this.followSel = follow;
+    this.schedule();
   }
 
   resize(): void {
@@ -137,6 +148,7 @@ export class NestRenderer {
   /** SUB x SUB texture pixels per cell, so soil has grain and tunnel edges stay sharp. */
   private paintCells(f: UndergroundFrame): void {
     const { width: W, height: H, ground } = f;
+    if (f.grid.length !== W * H) return;
     const SUB = 4, TW = W * SUB;
     if (!this.img || this.img.width !== TW || this.img.height !== H * SUB) {
       this.cellCanvas.width = TW;
@@ -154,7 +166,7 @@ export class NestRenderer {
           const sky = SKY_TOP.map((v, k) => v + (SKY_LOW[k] - v) * t);
           c = f.mound[x] / 3 >= ground - y ? SPOIL : sky;
         } else {
-          const s = f.soil[i];
+          const s = f.grid[i];
           if (s === 0) {
             c = [...TUNNEL];
             const p = f.pheromone[i], a = Math.min(0.55, p / (p + 3));
@@ -162,8 +174,8 @@ export class NestRenderer {
             if (f.loose[i]) c = c.map((v, k) => v + (SPOIL[k] - v) * Math.min(0.8, f.loose[i] * 0.22));
           } else c = s === UG_ROCK ? ROCK : SOIL[Math.min(3, s)];
         }
-        const solid = y >= ground && f.soil[i] !== 0;
-        const amp = y < ground ? 0 : solid ? (f.soil[i] === UG_ROCK ? 12 : 9) : 4;
+        const solid = y >= ground && f.grid[i] !== 0;
+        const amp = y < ground ? 0 : solid ? (f.grid[i] === UG_ROCK ? 12 : 9) : 4;
         for (let sy = 0; sy < SUB; sy++) {
           for (let sx = 0; sx < SUB; sx++) {
             const ti = (y * SUB + sy) * TW + x * SUB + sx, o = ti * 4;
@@ -190,8 +202,14 @@ export class NestRenderer {
     ctx.fillStyle = '#0e0d0c';
     ctx.fillRect(0, 0, cw, ch);
     if (!f) return;
+    const sel = this.selectedId === null ? -1 : f.antIds.indexOf(this.selectedId);
+    if (this.followSel && sel >= 0) {
+      // Following: keep the ant in the middle, zoomed in close enough to see what it does.
+      this.center = { x: f.antX[sel], y: f.antY[sel] };
+      this.zoom = Math.max(this.zoom, 3);
+    }
     const s = Math.min(cw / f.width, ch / f.height) * this.zoom;
-    // Default view: centred on the entrance, the mound at the top.
+    // Default view: centred on the entrance, the surface at the top.
     const c0 = this.center ?? { x: f.entranceX, y: f.ground + 14 };
     // Keep the slice on screen when zoomed in.
     const hw = cw / 2 / s, hh = ch / 2 / s;
@@ -225,6 +243,13 @@ export class NestRenderer {
     }
 
     for (let a = 0; a < f.workers; a++) this.drawAnt(f, a, ox, oy, s);
+    if (sel >= 0) {
+      ctx.strokeStyle = '#ffd98a';
+      ctx.lineWidth = 2 * dpr;
+      ctx.beginPath();
+      ctx.arc(ox + f.antX[sel] * s, oy + f.antY[sel] * s, s * 1.6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Tooltip for the worker under the pointer.
     const hv = this.hover;
@@ -236,7 +261,7 @@ export class NestRenderer {
       ctx.arc(x, y, s * 1.3, 0, Math.PI * 2);
       ctx.stroke();
       const depth = Math.max(0, Math.floor(f.antY[hv]) - f.ground);
-      const text = `Worker ${hv}: ${f.activityNames[f.antActivity[hv]]}, depth ${depth}`;
+      const text = `Ant ${f.antIds[hv]}: ${f.activityNames[f.antActivity[hv]]}, depth ${depth}. Click to select`;
       ctx.font = `${12 * dpr}px Inter, "Segoe UI", system-ui, sans-serif`;
       const w = ctx.measureText(text).width + 16 * dpr, hgt = 24 * dpr;
       const tx = Math.min(cw - w - 4, Math.max(4, x - w / 2)), ty = y - s * 1.6 - hgt < 4 ? y + s * 1.6 : y - s * 1.6 - hgt;

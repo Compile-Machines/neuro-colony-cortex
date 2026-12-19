@@ -5,7 +5,19 @@ pub mod material {
     pub const NONE: u8 = 0;
     pub const TWIG: u8 = 1;
     pub const PEBBLE: u8 = 2;
+    /// Soil pellets brought up from the nest underground.
+    pub const SOIL: u8 = 3;
 }
+
+/// Most units of one material a cell holds. Soil piles higher than twigs or pebbles.
+pub const MAX_SOIL_STACK: u8 = 8;
+#[inline]
+pub fn max_stack(kind: u8) -> u8 {
+    if kind == material::SOIL { MAX_SOIL_STACK } else { MAX_STACK }
+}
+/// Loose soil slides off a pile when it stands this many pellets above a neighbouring cell
+/// (its angle of repose).
+pub const SOIL_REPOSE: u8 = 2;
 
 /// What an ant is holding.
 pub mod carry {
@@ -13,6 +25,7 @@ pub mod carry {
     pub const FOOD: u8 = 1;
     pub const TWIG: u8 = 2;
     pub const PEBBLE: u8 = 3;
+    pub const SOIL: u8 = 4;
 }
 
 /// Current job, derived from what the ant actually did this tick.
@@ -30,10 +43,12 @@ pub const WADE_DEPTH: f32 = 0.12;
 
 /// How easily water passes a cell holding material, indexed [material][stack height].
 /// 1 = open ground, 0 = sealed. One twig leaks a lot; stacked pebbles barely leak.
-pub const PERMEABILITY: [[f32; 4]; 3] = [
+pub const PERMEABILITY: [[f32; 4]; 4] = [
     [1.0, 1.0, 1.0, 1.0],
     [1.0, 0.35, 0.12, 0.04],
     [1.0, 0.12, 0.015, 0.002],
+    // Soil: a pellet or two lets water seep through; a packed pile holds it back.
+    [1.0, 0.3, 0.06, 0.01],
 ];
 
 pub const ANT_MAX_SPEED: f32 = 0.6; // cells per tick

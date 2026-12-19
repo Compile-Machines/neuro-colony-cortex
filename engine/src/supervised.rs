@@ -40,6 +40,8 @@ pub struct PretrainConfig {
     pub burn_in: usize,
     pub learning_rate: f32,
     pub batch: usize,
+    /// Room in the nest while recording (0 = nest closed). Open by default, as in the sandbox.
+    pub nest_room: usize,
 }
 
 impl Default for PretrainConfig {
@@ -55,6 +57,7 @@ impl Default for PretrainConfig {
             burn_in: 8,
             learning_rate: 0.01,
             batch: 32,
+            nest_room: 40,
         }
     }
 }
@@ -138,7 +141,7 @@ impl Controller for Recorder<'_> {
 }
 
 /// Record teaching data in one world. `demo_fraction` of ants follow the demonstrator.
-pub fn collect(brain: &Brain, world: &WorldConfig, ants: usize, ticks: u32, seed: u32, demo_fraction: f32, window: usize) -> Dataset {
+pub fn collect(brain: &Brain, world: &WorldConfig, ants: usize, ticks: u32, seed: u32, demo_fraction: f32, window: usize, nest_room: usize) -> Dataset {
     let setup = SimSetup {
         world: world.clone(),
         ant_count: ants,
@@ -149,6 +152,10 @@ pub fn collect(brain: &Brain, world: &WorldConfig, ants: usize, ticks: u32, seed
         brain_label: None,
     };
     let mut sim = Simulation::new(&setup);
+    // The nest is open, as in the sandbox: ants walk down, dig, and come back up holding soil,
+    // so the teaching data covers life underground and soil carried up (the demonstrator puts
+    // material down), not only foraging.
+    sim.set_underground(derive_seed(seed, &[8]), nest_room);
     let n = sim.ants.count;
     let mut pick = Rng::new(derive_seed(seed, &[7]));
     let mut rec = Recorder {
@@ -411,7 +418,7 @@ impl Pretrainer {
         let (w, n_in, n_out) = (self.cfg.window, N_INPUTS, N_OUTPUTS);
         for (wi, world) in self.cfg.worlds.clone().iter().enumerate() {
             let seed = derive_seed(self.cfg.seed, &[21, self.round, wi as u32]);
-            let d = collect(&self.brain, world, self.cfg.ant_count, self.cfg.ticks, seed, frac, w);
+            let d = collect(&self.brain, world, self.cfg.ant_count, self.cfg.ticks, seed, frac, w, self.cfg.nest_room);
             // Every 10th window is held out, never trained on.
             for i in 0..d.len() {
                 let xs = &d.x[i * w * n_in..(i + 1) * w * n_in];

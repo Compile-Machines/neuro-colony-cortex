@@ -1,4 +1,4 @@
-import type { ControllerKind, EngineInfo, LearningStats, UndergroundFrame, WorldConfig } from '../engine/engine';
+import type { AntBrain, ControllerKind, EngineInfo, LearningStats, UndergroundFrame, WorldConfig } from '../engine/engine';
 
 /** Speed in simulated ticks per real second; 'max' runs as fast as the CPU allows. */
 export type SimSpeed = number | 'max';
@@ -29,7 +29,9 @@ export type ToSimWorker =
   | { type: 'learning'; on: boolean; rate: number }
   | { type: 'getGenome'; requestId: number }
   /** Underground nest workers (0 = off). Stays set across new worlds; a new world digs a new nest. */
-  | { type: 'underground'; workers: number };
+  | { type: 'underground'; workers: number }
+  /** Send this ant's own brain with every frame (null = none). */
+  | { type: 'watchAnt'; ant: number | null };
 
 /** Parts of the world that never change during a run; sent once. */
 export interface StaticFrame {
@@ -45,6 +47,8 @@ export interface LiveFrame {
   type: 'frame';
   /** The nest underground (null when switched off). */
   underground: UndergroundFrame | null;
+  /** The watched ant's own brain (see watchAnt), or null. */
+  antBrain: AntBrain | null;
   running: boolean;
   /** World size in cells. */
   width: number;

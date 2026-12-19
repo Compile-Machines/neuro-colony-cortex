@@ -13,6 +13,9 @@ use crate::world::{FoodPatch, NestSite, World};
 pub struct Terrain {
     pub roughness: f64,
     pub slope: f64,
+    /// Height of broad hills and valleys (0 = none). Rain runs off them into the low ground.
+    #[serde(default)]
+    pub hills: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -78,7 +81,7 @@ impl WorldConfig {
         Self {
             width: 128,
             height: 96,
-            terrain: Terrain { roughness: 0.25, slope: 0.0 },
+            terrain: Terrain { roughness: 0.25, slope: 0.0, hills: 0.0 },
             nest: NestConfig { x: 0.3, y: 0.5, radius: 3 },
             food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0, regrow_per_minute: 90.0 },
             twigs: 60,
@@ -96,7 +99,7 @@ impl WorldConfig {
         Self {
             width: 128,
             height: 96,
-            terrain: Terrain { roughness: 0.2, slope: 4.0 },
+            terrain: Terrain { roughness: 0.2, slope: 4.0, hills: 0.0 },
             nest: NestConfig { x: 0.22, y: 0.5, radius: 3 },
             food: FoodConfig { clusters: 3, per_cluster: 30, spread: 3.0, min_nest_distance: 16.0, regrow_per_minute: 15.0 },
             twigs: 220,
@@ -104,6 +107,25 @@ impl WorldConfig {
             walls: 0,
             stream: StreamConfig { enabled: true, x: 0.62, width: 5.0, depth: 0.6, flow: 0.012, meander: 4.0 },
             pond: PondConfig { enabled: false, x: 0.5, y: 0.5, radius: 6.0 },
+        }
+    }
+}
+
+impl WorldConfig {
+    /// Large wild landscape: broad hills and valleys, a stream, a pond, many food patches and
+    /// plenty of loose material. Four times the area of the other presets.
+    pub fn wild() -> Self {
+        Self {
+            width: 256,
+            height: 192,
+            terrain: Terrain { roughness: 0.3, slope: 1.5, hills: 2.2 },
+            nest: NestConfig { x: 0.32, y: 0.48, radius: 3 },
+            food: FoodConfig { clusters: 14, per_cluster: 40, spread: 3.5, min_nest_distance: 20.0, regrow_per_minute: 160.0 },
+            twigs: 300,
+            pebbles: 260,
+            walls: 0,
+            stream: StreamConfig { enabled: true, x: 0.7, width: 5.0, depth: 0.7, flow: 0.012, meander: 9.0 },
+            pond: PondConfig { enabled: true, x: 0.5, y: 0.8, radius: 10.0 },
         }
     }
 }
@@ -117,6 +139,7 @@ pub struct Preset {
 
 pub fn presets() -> Vec<Preset> {
     vec![
+        Preset { id: "wild", label: "Wild valley (large, hills, stream, pond)", config: WorldConfig::wild() },
         Preset { id: "foraging", label: "Open field (food, pond)", config: WorldConfig::foraging() },
         Preset { id: "stream", label: "Stream valley (water, material)", config: WorldConfig::stream() },
     ]
@@ -152,10 +175,13 @@ pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
     // Terrain: noise plus an optional north-to-south slope (high at the top).
     let n1 = value_noise(&mut rng, w, h, 16.0);
     let n2 = value_noise(&mut rng, w, h, 6.0);
+    // Broad hills, drawn only when asked for, so existing worlds stay exactly as they were.
+    let n3 = if cfg.terrain.hills > 0.0 { value_noise(&mut rng, w, h, 56.0) } else { vec![0.0; w * h] };
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
             world.elevation[i] = ((n1[i] * 0.75 + n2[i] * 0.25) * cfg.terrain.roughness
+                + n3[i] * cfg.terrain.hills
                 + cfg.terrain.slope * (1.0 - y as f64 / (h - 1) as f64)) as f32;
         }
     }
