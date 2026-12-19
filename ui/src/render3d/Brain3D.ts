@@ -33,6 +33,9 @@ const MAX_PULSES = 6_000;
 const PULSE_MS = 380;
 const FLASH_MS = 260;
 const CLUSTER_R = 0.32;
+/** Points kept of the selected ant's path, and how far it moves between two of them. */
+const TRAIL = 400;
+const TRAIL_STEP = 0.04;
 
 const COL_IN = new THREE.Color(0x9ec28a);
 const COL_HID = new THREE.Color(0xc99ab5);
@@ -148,6 +151,8 @@ export class Brain3D {
   private frame: LiveFrame | null = null;
   private selected: number | null = null;
   private highlight: THREE.Mesh;
+  private trail: THREE.Line;
+  private trailPts: THREE.Vector3[] = [];
   private tmp = new THREE.Object3D();
   private up = new THREE.Vector3(0, 1, 0);
   private camGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
@@ -224,11 +229,18 @@ export class Brain3D {
     }
 
     this.highlight = new THREE.Mesh(
-      new THREE.SphereGeometry(CLUSTER_R * 1.9, 20, 14),
-      new THREE.MeshBasicMaterial({ color: 0xe8dcc4, wireframe: true, transparent: true, opacity: 0.7 }),
+      new THREE.RingGeometry(CLUSTER_R * 1.75, CLUSTER_R * 1.95, 48),
+      new THREE.MeshBasicMaterial({ color: 0x6fb6ff, transparent: true, side: THREE.DoubleSide, depthTest: false }),
     );
     this.highlight.visible = false;
     this.scene.add(this.highlight);
+
+    const tg = new THREE.BufferGeometry();
+    tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL * 3), 3));
+    tg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TRAIL * 3), 3));
+    this.trail = new THREE.Line(tg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.trail.frustumCulled = false;
+    this.scene.add(this.trail);
 
     canvas.addEventListener('pointerdown', this.onDown);
     canvas.addEventListener('pointerup', this.onUp);
@@ -457,13 +469,19 @@ export class Brain3D {
     this.pulses.geometry.setDrawRange(0, n);
     this.pulsePos.needsUpdate = true;
 
-    // Selected ant: highlight, and keep the camera on it once zoomed.
+    // Selected ant: a ring on its cluster and the path it took, with the whole brain still in view.
     const s = this.selected;
     if (s !== null && s < this.antCount && (!f || f.antAlive[s])) {
       this.highlight.visible = true;
       this.nodeVec(s, this.highlight.position);
-      if (this.camGoal) this.camGoal.target.copy(this.highlight.position);
-    } else this.highlight.visible = false;
+      this.highlight.quaternion.copy(this.camera.quaternion);
+      this.highlight.scale.setScalar(1 + 0.12 * Math.sin(now / 260));
+      this.extendTrail(this.highlight.position);
+    } else {
+      this.highlight.visible = false;
+      this.trailPts = [];
+    }
+    this.trail.visible = this.highlight.visible && this.trailPts.length > 1;
     if (this.camGoal) {
       this.camera.position.lerp(this.camGoal.pos, 0.08);
       this.controls.target.lerp(this.camGoal.target, 0.12);
@@ -473,15 +491,32 @@ export class Brain3D {
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Select an ant: highlight its cluster and zoom in. */
+  /** Where the selected ant is on screen (CSS pixels), or null. */
+  selectedAt(): { x: number; y: number } | null {
+    if (!this.highlight.visible) return null;
+    const v = this.highlight.position.clone().project(this.camera);
+    return { x: ((v.x + 1) / 2) * this.canvas.clientWidth, y: ((1 - v.y) / 2) * this.canvas.clientHeight };
+  }
+
+  private extendTrail(at: THREE.Vector3): void {
+    const pts = this.trailPts, last = pts[pts.length - 1];
+    if (last && last.distanceTo(at) < TRAIL_STEP) return;
+    pts.push(at.clone());
+    if (pts.length > TRAIL) pts.shift();
+    const g = this.trail.geometry, p = g.attributes.position.array as Float32Array, c = g.attributes.color.array as Float32Array;
+    pts.forEach((v, i) => {
+      const k = (i + 1) / pts.length;
+      p.set([v.x, v.y, v.z], i * 3);
+      c.set([0.3 * k, 0.62 * k, k], i * 3);
+    });
+    g.attributes.position.needsUpdate = g.attributes.color.needsUpdate = true;
+    g.setDrawRange(0, pts.length);
+  }
+
+  /** Select an ant: mark its cluster and draw its path. The camera stays on the whole brain. */
   setSelected(ant: number | null): void {
+    if (ant !== this.selected) this.trailPts = [];
     this.selected = ant;
-    if (ant !== null && ant < this.antCount) {
-      const c = this.nodeVec(ant, new THREE.Vector3());
-      const dir = this.camera.position.clone().sub(this.controls.target).normalize();
-      this.camGoal = { pos: c.clone().add(dir.multiplyScalar(2.4)), target: c };
-      this.controls.autoRotate = false;
-    }
   }
 
   /** Back to the whole brain. */
@@ -518,7 +553,7 @@ export class Brain3D {
     this.canvas.removeEventListener('pointerup', this.onUp);
     this.controls.dispose();
     this.scene.traverse((o) => {
-      if (o instanceof THREE.Mesh || o instanceof THREE.Points) {
+      if (o instanceof THREE.Mesh || o instanceof THREE.Points || o instanceof THREE.Line) {
         o.geometry.dispose();
         (o.material as THREE.Material).dispose();
       }

@@ -99,6 +99,11 @@ const DIVIDER = 10, PAD = 8;
 const STRIP = 34;
 const MAX_ANTS = 1000;
 
+/** Colours of the three kinds of neuron, shared by both brain legends. */
+const BRAIN_KEY = [['bg-data-sense', 'Senses'], ['bg-data-memory', 'Memory'], ['bg-data-action', 'Actions']].map(([c, name]) => (
+  <li key={name} className="flex items-center gap-1.5"><span className={`size-2 rounded-full ${c}`} />{name}</li>
+));
+
 export function App() {
   const [preset, setPreset] = useState(params.get('preset') ?? 'foraging');
   const [seed, setSeed] = useState(Math.max(0, Math.floor(Number(params.get('seed')) || 1)));
@@ -118,15 +123,16 @@ export function App() {
   const [cutaway, setCutaway] = useState(false);
   /** Spectator camera in 3D: fly anywhere, through soil. */
   const [spectate, setSpectate] = useState(params.get('spectate') === '1');
-  /** With an ant selected: show its own network, or the whole colony. */
-  const [brainTab, setBrainTab] = useState<'ant' | 'colony'>('ant');
+  /** With an ant selected: show its own brain, the whole colony with the ant moving through it, or both. */
+  const [brainTab, setBrainTab] = useState<'both' | 'ant' | 'colony'>('both');
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
   const [tool, setTool] = useState<ToolId>('inspect');
   const [brush, setBrush] = useState(2);
   const [removePct, setRemovePct] = useState(30);
   const [selected, setSelected] = useState<number | null>(params.get('ant') !== null ? Number(params.get('ant')) : null);
   const [follow, setFollow] = useState<FollowMode>(params.get('follow') === 'above' ? 'above' : params.get('follow') === '1' ? 'chase' : 'off');
-  const showAntBrain = selected !== null && brain === 'neural' && brainTab === 'ant';
+  const showAntBrain = selected !== null && brain === 'neural' && brainTab !== 'colony';
+  const showColonyBrain = !showAntBrain || brainTab === 'both';
   /** Panel sizes, all adjustable with the dividers and remembered: left and right panel widths
    *  in pixels, and the share of the centre given to the world view (the brain gets the rest). */
   const [layout, setLayoutState] = useState(() => {
@@ -479,26 +485,31 @@ export function App() {
           fromPointer={(x, box) => (x - box.left) / box.width}
         />
         <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
-          {showAntBrain ? (
-            <AntBrainView attach={sim.attachAntBrain} info={sim.info} />
-          ) : (
-            <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
+          {showAntBrain && (
+            <div className={`absolute inset-x-0 top-0 ${showColonyBrain ? 'h-[58%] border-b border-line' : 'h-full'}`}>
+              <AntBrainView attach={sim.attachAntBrain} info={sim.info} />
+              <ul className={`pointer-events-none absolute inset-x-3.5 flex flex-wrap gap-x-3 text-[11px] text-muted ${showColonyBrain ? 'bottom-1.5' : 'bottom-8'}`}>
+                {BRAIN_KEY}
+                <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#3f7fc4]" />Wiring</li>
+                <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#ffe3ae]" />Excites now</li>
+                <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#f0705c]" />Inhibits now</li>
+              </ul>
+            </div>
+          )}
+          {showColonyBrain && (
+            <div className={`absolute inset-x-0 bottom-0 ${showAntBrain ? 'h-[42%]' : 'h-full'}`}>
+              <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
+              {showAntBrain && <h2 className="pointer-events-none absolute top-2.5 left-3.5 text-[13px] font-semibold">Ant {selected} in the colony brain</h2>}
+            </div>
           )}
           <div className="pointer-events-none absolute top-3 left-3.5">
             <h2 className="text-[13px] font-semibold">{showAntBrain ? `Ant ${selected}'s own brain` : 'Colony brain'}</h2>
-            <ul className="mt-1.5 space-y-0.5 text-xs text-muted">
-              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-sense" />Senses</li>
-              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-memory" />Memory</li>
-              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-action" />Actions</li>
-              {showAntBrain ? (
-                <>
-                  <li className="flex items-center gap-2"><span className="h-0.5 w-3 bg-[#f0d9a8]" />Excites (signal this tick)</li>
-                  <li className="flex items-center gap-2"><span className="h-0.5 w-3 bg-danger" />Inhibits (signal this tick)</li>
-                </>
-              ) : (
+            {!showAntBrain && (
+              <ul className="mt-1.5 space-y-0.5 text-xs text-muted">
+                {BRAIN_KEY}
                 <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-ink" />Colony neuron (job colour)</li>
-              )}
-            </ul>
+              </ul>
+            )}
           </div>
           <p className="pointer-events-none absolute right-3.5 bottom-2.5 text-right text-xs text-muted tabular-nums">
             {!s
@@ -517,7 +528,7 @@ export function App() {
             <div className="absolute top-2.5 right-2.5 flex gap-1.5">
               {brain === 'neural' && (
                 <div className="rounded-md bg-canvas/85">
-                  <Segmented label="Brain view" value={brainTab} onChange={setBrainTab} options={[{ value: 'ant', label: `Ant ${selected}` }, { value: 'colony', label: 'Colony' }]} />
+                  <Segmented label="Brain view" value={brainTab} onChange={setBrainTab} options={[{ value: 'both', label: 'Both' }, { value: 'ant', label: `Ant ${selected}` }, { value: 'colony', label: 'Colony' }]} />
                 </div>
               )}
               <button className={btn} onClick={() => setSelected(null)}>Deselect</button>
