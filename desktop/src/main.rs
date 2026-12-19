@@ -1,7 +1,7 @@
 //! Neuro Colony Cortex as a native desktop app (stage 1: ground, walking ants, orbit camera).
 //!
 //!   cargo run --release -- [--preset foraging|stream|wild] [--ants 200] [--seed 1] [--speed 1]
-//!                          [--size 1280x800] [--gpu low|high]
+//!                          [--size 1280x800] [--gpu low|high] [--look X,Y,DISTANCE]
 //!                          [--bench SECONDS] [--uncapped] [--shot FILE.png]
 //!
 //! `--bench` prints the frame rate after warming up, then exits.
@@ -48,6 +48,8 @@ struct Options {
     bench: Option<f32>,
     uncapped: bool,
     shot: Option<String>,
+    /// Start looking at this grid position from this far away.
+    look: Option<[f32; 3]>,
 }
 
 impl Options {
@@ -62,6 +64,7 @@ impl Options {
             bench: None,
             uncapped: false,
             shot: None,
+            look: None,
         };
         fn number<T: std::str::FromStr>(flag: &str, v: &str) -> Result<T, String> {
             v.parse().map_err(|_| format!("{flag} needs a number, got \"{v}\""))
@@ -79,6 +82,10 @@ impl Options {
                 "--speed" => o.speed = number(&flag, &v)?,
                 "--bench" => o.bench = Some(number(&flag, &v)?),
                 "--shot" => o.shot = Some(v),
+                "--look" => {
+                    let n = v.split(',').map(|p| number(&flag, p)).collect::<Result<Vec<f32>, _>>()?;
+                    o.look = Some(n.try_into().map_err(|_| "--look looks like 60,45,12")?);
+                }
                 "--gpu" if v == "low" || v == "high" => o.low_power = v == "low",
                 "--size" => {
                     let (w, h) = v.split_once('x').ok_or("--size looks like 1280x800")?;
@@ -126,7 +133,7 @@ fn main() -> Result<AppExit, String> {
     .add_plugins((terrain::TerrainPlugin, ants::AntsPlugin))
     .insert_resource(WinitSettings::continuous())
     .insert_resource(ClearColor(Color::srgb_u8(0xcf, 0xe2, 0xf2)))
-    .insert_resource(GlobalAmbientLight { color: Color::srgb_u8(0xd6, 0xe8, 0xff), brightness: 900.0, ..default() })
+    .insert_resource(GlobalAmbientLight { color: Color::srgb_u8(0xd6, 0xe8, 0xff), brightness: 520.0, ..default() })
     .insert_resource(DirectionalLightShadowMap { size: 2048 })
     .insert_resource(Heights::new(&ground))
     .insert_resource(Colony { sim })
@@ -139,7 +146,7 @@ fn main() -> Result<AppExit, String> {
     Ok(app.run())
 }
 
-fn build_scene(mut commands: Commands, heights: Res<Heights>, mut meshes: ResMut<Assets<Mesh>>, mut grounds: ResMut<Assets<GroundMaterial>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+fn build_scene(mut commands: Commands, o: Res<Options>, heights: Res<Heights>, mut meshes: ResMut<Assets<Mesh>>, mut grounds: ResMut<Assets<GroundMaterial>>) {
     let (w, h) = (heights.width as f32, heights.height as f32);
     commands.spawn((
         Mesh3d(meshes.add(heights.mesh())),
@@ -151,13 +158,17 @@ fn build_scene(mut commands: Commands, heights: Res<Heights>, mut meshes: ResMut
     // The plain beyond the map, fading into the fog.
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(2000.0, 2000.0))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: terrain::plain_color(), perceptual_roughness: 1.0, ..default() })),
+        MeshMaterial3d(grounds.add(GroundMaterial {
+            base: StandardMaterial { base_color: terrain::plain_color(), perceptual_roughness: 0.95, ..default() },
+            extension: GroundDetail {},
+        })),
         Transform::from_xyz(w / 2.0, terrain::PLAIN_Y - 0.02, h / 2.0),
     ));
     commands.spawn((
         DirectionalLight {
             color: Color::srgb_u8(0xff, 0xf3, 0xe0),
-            illuminance: 9_000.0,
+            // The web app's sun and sky, converted to Bevy's physical units and exposure.
+            illuminance: 3_700.0,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -166,12 +177,15 @@ fn build_scene(mut commands: Commands, heights: Res<Heights>, mut meshes: ResMut
     ));
     // The same starting view as the web app.
     let to_camera = Vec3::new(0.0, 76.0, 92.0);
-    let view = Orbit {
+    let mut view = Orbit {
         target: Vec3::new(w / 2.0, 2.0, h / 2.0),
         yaw: 0.0,
         pitch: to_camera.y.atan2(to_camera.z),
         distance: to_camera.length(),
     };
+    if let Some([x, y, distance]) = o.look {
+        (view.target, view.pitch, view.distance) = (Vec3::new(x, heights.at(x, y), y), 0.5, distance);
+    }
     commands.spawn((
         Camera3d::default(),
         Projection::from(PerspectiveProjection { fov: 42f32.to_radians(), near: 0.1, far: 1500.0, ..default() }),
@@ -280,6 +294,8 @@ mod tests {
     fn options() {
         let o = parse("--ants 5000 --size 516x786 --uncapped --gpu low --bench 5").unwrap();
         assert_eq!((o.ants, o.size, o.uncapped, o.low_power, o.bench), (MAX_ANTS, (516, 786), true, true, Some(5.0)));
+        assert_eq!(parse("--look 60,45,12").unwrap().look, Some([60.0, 45.0, 12.0]));
+        assert!(parse("--look 60,45").is_err());
         assert!(parse("--ants many").is_err());
         assert!(parse("--nonsense 1").is_err());
         assert!(parse("--seed").is_err());

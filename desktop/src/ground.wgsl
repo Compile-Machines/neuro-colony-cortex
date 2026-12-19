@@ -6,10 +6,15 @@
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 }
 
-fn hash(p_in: vec2<f32>) -> f32 {
-    var p = fract(p_in * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
+// Random value 0..1 per whole-number cell. Integer arithmetic: the usual fract() hashes round
+// differently on either side of a cell edge on some drivers, which shows as seams.
+fn hash(cell: vec2<f32>, salt: u32) -> f32 {
+    let c = bitcast<vec2<u32>>(vec2<i32>(cell));
+    var h = c.x * 0x85ebca6bu ^ (c.y * 0xc2b2ae35u + salt * 0x9e3779b9u);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return f32(h >> 8u) / 16777216.0;
 }
 
 fn value_noise(p: vec2<f32>) -> f32 {
@@ -17,8 +22,8 @@ fn value_noise(p: vec2<f32>) -> f32 {
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
     return mix(
-        mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+        mix(hash(i, 0u), hash(i + vec2(1.0, 0.0), 0u), u.x),
+        mix(hash(i + vec2(0.0, 1.0), 0u), hash(i + vec2(1.0, 1.0), 0u), u.x),
         u.y,
     );
 }
@@ -42,15 +47,15 @@ fn pebbles(p: vec2<f32>) -> vec2<f32> {
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let c = i + vec2(f32(dx), f32(dy));
-            if hash(c + 3.7) < 0.86 {
+            if hash(c, 1u) < 0.86 {
                 continue;
             }
-            let o = vec2(hash(c), hash(c + 17.3));
-            let r = 0.1 + 0.16 * hash(c + 5.1);
-            let d = (p - c - o) / vec2(r, r * (0.7 + 0.3 * hash(c + 9.9)));
+            let o = vec2(hash(c, 2u), hash(c, 3u));
+            let r = 0.1 + 0.16 * hash(c, 4u);
+            let d = (p - c - o) / vec2(r, r * (0.7 + 0.3 * hash(c, 5u)));
             let cover = clamp(1.0 - dot(d, d), 0.0, 1.0);
             if cover > best.x {
-                best = vec2(cover, hash(c + 1.3));
+                best = vec2(cover, hash(c, 6u));
             }
         }
     }

@@ -20,7 +20,11 @@ features = ["std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log",
 debug = false
 incremental = false
 
+# No link-time optimisation: it needs hundreds of MB of temporary space at every link and
+# makes each rebuild slow.
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 4
+lto = "off"
+
+[profile.release.build-override]
+strip = "symbols"
