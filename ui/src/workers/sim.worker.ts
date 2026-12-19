@@ -34,6 +34,7 @@ let controllerName = '';
 let learningOn = false;
 let learningRate = 0.001;
 let nestWorkers = 40;
+let watchedAnt: number | null = null;
 let nestSeed = 0;
 
 const post = (m: FromSimWorker, t?: Transferable[]) => ctx.postMessage(m, t);
@@ -111,6 +112,7 @@ function sendFrame(): void {
     antEvents: sim.u8(Field.AntEvents).slice(),
     learning: sim.learningStats(),
     underground: sim.underground(),
+    antBrain: watchedAnt !== null && watchedAnt < sim.antCount ? sim.antBrain(watchedAnt) : null,
     stats,
     waterInPerSec: inRate,
     waterOutPerSec: outRate,
@@ -199,6 +201,10 @@ function handle(m: ToSimWorker): void {
     }
     case 'play':
       start();
+      break;
+    case 'watchAnt':
+      watchedAnt = m.ant;
+      if (!running) sendFrame();
       break;
     case 'underground':
       nestWorkers = m.workers;

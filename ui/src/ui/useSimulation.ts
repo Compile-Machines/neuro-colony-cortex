@@ -13,6 +13,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
   const staticRef = useRef<StaticFrame | null>(null);
   const brainRef = useRef<{ draw(f: LiveFrame): void } | null>(null);
   const nestRef = useRef<{ draw(f: UndergroundFrame): void } | null>(null);
+  const antBrainRef = useRef<{ draw(f: LiveFrame): void } | null>(null);
   /** Every underground event (newest last, capped), collected from every frame, not just the ones React sees. */
   const nestLogRef = useRef<UndergroundFrame['events']>([]);
   const [nestLog, setNestLog] = useState<UndergroundFrame['events']>([]);
@@ -56,6 +57,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
         frameRef.current = m;
         rendererRef.current?.draw(m, layersRef.current);
         brainRef.current?.draw(m);
+        if (m.antBrain) antBrainRef.current?.draw(m);
         if (m.underground) {
           nestRef.current?.draw(m.underground);
           const log = nestLogRef.current;
@@ -94,6 +96,11 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     if (b && frameRef.current) b.draw(frameRef.current);
   }, []);
 
+  const attachAntBrain = useCallback((v: { draw(f: LiveFrame): void } | null) => {
+    antBrainRef.current = v;
+    if (v && frameRef.current?.antBrain) v.draw(frameRef.current);
+  }, []);
+
   const attachNest = useCallback((n: { draw(f: UndergroundFrame): void } | null) => {
     nestRef.current = n;
     if (n && frameRef.current?.underground) n.draw(frameRef.current.underground);
@@ -110,6 +117,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     attach,
     attachBrain,
     attachNest,
+    attachAntBrain,
     nestLog,
     layersRef,
     redraw,
@@ -123,6 +131,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     edit: (tool: number, x: number, y: number, radius: number) => send({ type: 'edit', tool, x, y, radius }),
     removeFraction: (fraction: number) => send({ type: 'removeFraction', fraction }),
     setLearning: (on: boolean, rate: number) => send({ type: 'learning', on, rate }),
+    watchAnt: (ant: number | null) => send({ type: 'watchAnt', ant }),
     setUnderground: (workers: number) => {
       nestLogRef.current = [];
       setNestLog([]);

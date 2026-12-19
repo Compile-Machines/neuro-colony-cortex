@@ -167,6 +167,23 @@ const PER_ANT: Record<number, number> = {
   [Field.ColonyPotential]: 1, [Field.ColonyFired]: 1, [Field.AntEvents]: 1,
 };
 
+/** Where each part of an ant's weights sits (engine/src/brain.rs expanded layout; 13 senses, 12 memory, 6 actions). */
+export const BRAIN_LAYOUT = (() => {
+  const nI = 13, nH = 12, nO = 6;
+  const wIn = 0, wRec = wIn + nH * nI, bH = wRec + nH * nH, tau = bH + nH, wOut = tau + nH, bOut = wOut + nO * nH;
+  return { nI, nH, nO, wIn, wRec, bH, tau, wOut, bOut, length: bOut + nO };
+})();
+
+export interface AntBrain {
+  ant: number;
+  /** Expanded weights, BRAIN_LAYOUT. W_IN[j*nI+k] is sense k -> memory j; W_REC[j*nH+k] memory k -> j; W_OUT[o*nH+k] memory k -> action o. */
+  weights: Float32Array;
+  /** Root-mean-square distance of its genes from the founding brain. */
+  drift: number;
+  /** Reward earned since learning started. */
+  reward: number;
+}
+
 /** Underground nest arrays (engine/src/ffi_learn.rs ug_field). */
 export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntX: 4, AntY: 5, AntHeading: 6, AntCarrying: 7, AntActivity: 8, AntOutputs: 9 } as const;
 /** Soil value of rock (cannot be dug). */
@@ -247,6 +264,8 @@ interface Exports {
   evo_snapshot(h: number): void;
   evo_free(h: number): void;
   sim_underground(h: number, seed: number, workers: number): void;
+  sim_ant_weights(h: number, ant: number): number;
+  sim_ant_brain_stats(h: number, ant: number): number;
   sim_ug_ptr(h: number, id: number): number;
   sim_ug_report(h: number): number;
 }
@@ -461,6 +480,16 @@ export class Sim {
   /** Learning during life on/off. Returns false if the ants have no neural brain to learn with. */
   setLearning(on: boolean, rate: number, rewards?: Rewards): boolean {
     return withJson(this.x, rewards ?? {}, (p, l) => this.x.sim_set_learning(this.h, on ? 1 : 0, rate, p, l)) === 1;
+  }
+
+  /** Ant `ant`'s own brain: a copy of its weights (layout in BRAIN_LAYOUT), how far they are from
+   *  the founding brain, and its reward since learning started. Null without neural brains. */
+  antBrain(ant: number): AntBrain | null {
+    const p = this.x.sim_ant_weights(this.h, ant);
+    if (!p) return null;
+    const weights = new Float32Array(this.x.memory.buffer, p, BRAIN_LAYOUT.length).slice();
+    const st = new Float64Array(this.x.memory.buffer, this.x.sim_ant_brain_stats(this.h, ant), 2);
+    return { ant, weights, drift: st[0], reward: st[1] };
   }
 
   /** Switch the underground nest on with this many workers (a fresh nest), or off with 0. */
