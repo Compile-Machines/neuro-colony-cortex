@@ -39,30 +39,50 @@ Ant brains: "Neural network" (untrained, or a trained brain loaded from Machine 
 
 ## Nest underground
 
-"Nest underground" (beside 3D and Map) shows a cross-section of the soil under the entrance,
-dug live by nest workers (`engine/src/underground.rs`). The workers run the same controller
-as the foragers (the shared brain, the demonstrator, or random actions) with senses re-mapped
-to the soil: soil straight ahead plays the part of food, the entrance plays the nest. So "pick
-up" digs a pellet, "carry home" hauls it out, and dropping it at the entrance builds the spoil
-mound. No tunnel or chamber is programmed. The panel shows what each worker is doing and a
-log of every dig and dump. Simplified: a 2D slice, no gravity, nest workers do not learn, and
-the nest never changes the surface simulation (tested).
+"Nest" (beside 3D and Map) shows a cross-section of the soil under the entrance; "Show nest" in
+3D cuts the world open there. There is one colony (`engine/src/underground.rs`): the same ants
+that forage walk into the entrance hole at the centre of the nest (if they are not carrying
+food and there is room) and climb back out at the top of the shaft. Underground their senses
+are re-mapped to the soil (soil straight ahead plays the part of food, the entrance plays home),
+so "pick up" digs a pellet and "carry home" brings it up. Soil brought up is ordinary surface
+material: each ant puts it down where its own brain decides (not inside the nest), loose soil
+slides to its angle of repose, and the mound is only that soil. Every pellet is accounted for
+(dug = loose in tunnels + in ants' jaws + on the surface, tested). No tunnel or chamber is
+programmed. Simplified: a 2D slice, no gravity underground, one entrance, food is stored at
+the surface.
+
+## Following and inspecting one ant
+
+Click an ant (in 3D, Map or Nest). The brain panel shows that ant's own network in 3D: senses,
+memory and actions lit by their live values, each connection by the signal it carries this
+tick (its weight times the activity feeding it). Underneath: how far its weights have drifted
+from the founding brain and the reward it has earned. The Inspector shows every neuron with a
+short history line. "Follow" keeps the camera on it (behind it or from above in 3D, centred in
+Map and Nest), and follows it down into the cutaway when it goes underground. Escape stops.
 
 ## Machine learning (all from scratch, no ML libraries)
 
 The ant brain is a small recurrent network (13 senses, 12 memory neurons in mirrored
-left/right halves, 6 actions). All ants share one set of weights. Three kinds of learning:
+left/right halves, 6 actions). Every ant has its own copy: at birth, the founding brain plus
+small random differences (`brain::individual`), so no two ants are wired alike. (32 memory
+neurons were measured and not kept: 2.5 to 3 times slower and worse at imitation for the same
+training.) Three kinds of learning:
 
 1. **Supervised pretraining** (`engine/src/supervised.rs`). A demonstrator of general ant
    instincts (`instinct.rs`: wander, follow trails, carry food home by path integration, lay a
-   trail) labels what an ant should do for what it senses. The network imitates it with
+   trail, put down material) labels what an ant should do for what it senses. The data is
+   recorded with the nest open, so it covers digging and soil carried up too. The network imitates it with
    backpropagation through time and Adam. DAgger: later rounds let the network drive while the
    demonstrator labels, so it learns to recover from its own mistakes. 10% of the data is held
    out and reported separately. Gradients are checked against finite differences in a test.
 2. **Reinforcement learning during life** (`learning.rs`). Reward-modulated node perturbation:
    neurons are slightly noisy; each ant keeps an eligibility trace; rewards and penalties from
-   events (find food, deliver it, drop it outside the nest, bump, wade) move the shared weights
-   along those traces. An elastic pull toward the starting weights stops it forgetting.
+   events (find food, deliver it, drop it outside the nest, bump, wade) move that ant's own
+   weights along its own trace: each ant learns only from what happened to it (tested). When
+   two ants touch, the less successful one moves a little toward the other's weights (social
+   learning). An elastic pull toward each ant's starting weights stops it forgetting. The gain
+   within 10 minutes is small (about 0 to +20% deliveries depending on the run); the test checks
+   it does not harm.
 3. **Evolution** (`evolve.rs`). A population of shared brains scored by the lesson's rewards in
    seeded worlds: elitism, tournament selection, crossover, mutation, adaptive mutation size.
    Runs on a pool of workers; identical results for any worker count. Autosaves every 10
@@ -70,7 +90,8 @@ left/right halves, 6 actions). All ants share one set of weights. Three kinds of
 
 **Proof:** "Compare brains" runs every brain in worlds never used in training, with learning
 off. The tests in `engine/tests/learning.rs` check, on unseen worlds: pretrained beats
-untrained, learning during life improves a pretrained colony, evolution improves on its start.
+untrained, personal learning during life does not harm a pretrained colony, evolution improves
+on its start. With the Lamarckian option, the learned weights an individual passes on are those of its colony's best ant.
 Nothing in the demonstrator or rewards knows about walls or dams: building has to be learned.
 
 ## Colony reports (local AI)
