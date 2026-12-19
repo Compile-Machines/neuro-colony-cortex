@@ -1,5 +1,6 @@
 //! The queen in the founding chamber: she lays eggs (paid from her reserve, then from food the
 //! foragers deliver), the brood grows, and new workers join the colony with their own brains.
+use cortex_engine::ants::N_HIDDEN;
 use cortex_engine::queen::{FOUNDING_RESERVE, LAY_EVERY, STAGES};
 use cortex_engine::learning::{OnlineLearner, Rewards, RlParams};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
@@ -37,7 +38,7 @@ fn eggs_hatch_into_workers_that_live() {
     // The newborn has its own brain and keeps running (and learning) without trouble.
     s.run(600);
     assert!(s.ants.count >= 101);
-    assert!(s.ants.hidden[born * 12..born * 12 + 12].iter().any(|&h| h != 0.0), "newborn's brain should be active");
+    assert!(s.ants.hidden[born * N_HIDDEN..(born + 1) * N_HIDDEN].iter().any(|&h| h != 0.0), "newborn's brain should be active");
 }
 
 #[test]

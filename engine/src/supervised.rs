@@ -62,8 +62,8 @@ impl Default for PretrainConfig {
     }
 }
 
-/// How much each output's error counts.
-const OUT_WEIGHT: [f32; N_OUTPUTS] = [2.0, 0.5, 1.0, 1.5, 1.5, 0.3];
+/// How much each output's error counts. Eating is not taught: the demonstrator knows nothing of it.
+const OUT_WEIGHT: [f32; N_OUTPUTS] = [2.0, 0.5, 1.0, 1.5, 1.5, 0.3, 0.0];
 
 /// Sequences of senses and demonstrator labels, `window` steps each.
 #[derive(Default)]

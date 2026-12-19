@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { Engine, Field, type SimSetup } from './engine';
 
 const wasm = readFileSync(fileURLToPath(new URL('./cortex_engine.wasm', import.meta.url)));
+import colonyBrain from './colonyBrain.json';
+
 const golden = readFileSync(fileURLToPath(new URL('../../../engine/tests/golden_hash.txt', import.meta.url)), 'utf8').trim();
 
 async function setup(seed: number, ants = 200): Promise<{ engine: Engine; s: SimSetup }> {
@@ -102,7 +104,7 @@ describe('learning in WebAssembly', () => {
   it('the queen adds workers, and the wrapper sees the colony grow', async () => {
     const { engine, s } = await setup(5, 100);
     const sim = engine.createSim({ ...s, world: engine.info.presets.find((p) => p.id === 'foraging')!.config });
-    sim.setUnderground(5, 40);
+    sim.setUnderground(5, 100); // room for all: young hatch only when there is a free place below
     sim.step(300 + 450 + 300 + 500);
     const u = sim.underground(false)!;
     expect(u.queen).not.toBeNull();
@@ -111,4 +113,20 @@ describe('learning in WebAssembly', () => {
     expect(sim.f32(Field.AntX).length).toBe(sim.antCount);
     expect(u.queen!.brood.length % 4).toBe(0);
   });
+
+  it('ants with the evolved colony brain feed the larvae, and untrained ones hardly do', async () => {
+    const { engine, s } = await setup(5, 100);
+    const meals = (genome?: number[]) => {
+      const sim = engine.createSim({ ...s, genome, world: engine.info.presets.find((p) => p.id === 'foraging')!.config });
+      sim.setUnderground(5, 40);
+      sim.setCare(true);
+      sim.step(3000);
+      const u = sim.underground(false)!;
+      expect(u.queen!.needsCare).toBe(true);
+      expect(u.activity.length).toBe(u.activityNames.length);
+      expect(engine.info.inputNames.length * sim.antCount).toBe(sim.f32(Field.AntInputs).length);
+      return u.queen!.stats.larvaMeals;
+    };
+    expect(meals(colonyBrain.genome)).toBeGreaterThan(meals() + 10);
+  }, 60_000);
 });

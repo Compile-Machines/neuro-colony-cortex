@@ -24,6 +24,18 @@ function describe(e: UndergroundFrame['events'][number], ground: number): string
       return `Ant ${e.ant} came up empty-handed`;
     case UgEvent.EggLaid:
       return 'The queen laid an egg';
+    case UgEvent.FedQueen:
+      return `Ant ${e.ant} fed the queen`;
+    case UgEvent.FedLarva:
+      return `Ant ${e.ant} fed a larva`;
+    case UgEvent.TookFood:
+      return `Ant ${e.ant} took food from the store`;
+    case UgEvent.LeftFood:
+      return `Ant ${e.ant} put food down at depth ${depth}`;
+    case UgEvent.Starved:
+      return `Ant ${e.ant} starved`;
+    case UgEvent.DiedOld:
+      return `Ant ${e.ant} died of old age`;
     case UgEvent.Hatched:
       return `A new worker hatched: ant ${e.ant}`;
     default:
@@ -53,10 +65,20 @@ function QueenSection({ q }: { q: NonNullable<UndergroundFrame['queen']> }) {
       </div>
       <Row label="Eggs laid, workers born" value={`${st.eggsLaid.toLocaleString()}, ${st.workersBorn.toLocaleString()}`} />
       <Row label="Founding reserve left" value={`${st.reserve} eggs`} />
-      <Row label="Delivered food for eggs" value={`${st.foodStore.toLocaleString()} (${Math.floor(st.foodStore / q.rules.eggCost)} eggs)`} />
+      <Row label="Food in the store" value={st.foodStore.toLocaleString()} />
+      {q.needsCare && (
+        <>
+          <Row label="Meals ants gave the queen" value={`${st.queenMeals.toLocaleString()}${st.queenHungry ? ' (hungry now)' : ''}`} />
+          <Row label="Meals ants gave the larvae" value={`${st.larvaMeals.toLocaleString()}${st.larvaeHungry ? ` (${st.larvaeHungry} hungry now)` : ''}`} />
+          <Row label="Larvae starved" value={st.larvaeStarved.toLocaleString()} />
+        </>
+      )}
       <p className="mt-1 text-xs text-muted">
-        She lays at most one egg every {secs(q.rules.layEvery)}. After her founding reserve, each egg costs {q.rules.eggCost} food the
-        foragers delivered, so the colony grows as fast as it forages. Egg {secs(q.rules.stages[0])}, larva {secs(q.rules.stages[1])},
+        She lays at most one egg every {secs(q.rules.layEvery)}. After her founding reserve, each egg costs {q.rules.eggCost} food.{' '}
+        {q.needsCare
+          ? `She eats only what ants put down beside her, and each larva needs ${q.rules.larvaMeals} meals or it starves. Ants can smell hunger along the tunnels; nothing in the program tells them to help. Colonies that did raised more young, and passed that on.`
+          : 'Food goes to her straight from the store.'}{' '}
+        Egg {secs(q.rules.stages[0])}, larva {secs(q.rules.stages[1])},
         pupa {secs(q.rules.stages[2])}, then a new worker with the colony's founding brain and its own small differences. Her
         rules are written, not learned.
       </p>
@@ -94,7 +116,7 @@ export function NestPanel({
   // Building events first: digging and hauling out are what shape the nest.
   const shown = view.filter((e) => e.kind !== UgEvent.TookLoose).slice(-LOG_ROWS).reverse();
   return (
-    <Panel title="Nest underground" aside={<button className="text-[13px] text-accent underline-offset-2 hover:underline" onClick={showNest}>Show</button>}>
+    <Panel title="Nest underground" aside={<button className="text-[13px] text-accent underline-offset-2 hover:underline" onClick={showNest}>View nest</button>}>
       <p className="mb-3 text-xs text-muted">
         The same ants that forage walk into the entrance at the centre of the nest, each with its own brain. Underground, soil
         straight ahead feels like food and the entrance is home, so digging and carrying soil up come from what each brain
@@ -107,7 +129,7 @@ export function NestPanel({
       </div>
       {nest && (
         <>
-          <Row label="Ants underground now" value={`${nest.stats.undergroundNow} of ${nest.colony}`} />
+          <Row label="Ants underground now" value={`${nest.stats.undergroundNow} of ${nest.living}`} />
           <Row label="Trips down, back up" value={`${nest.stats.wentDown.toLocaleString()}, ${nest.stats.cameUp.toLocaleString()}`} />
           <Row label="Soil dug" value={`${nest.stats.pelletsDug.toLocaleString()} pellets`} />
           <Row label="Carried up and out" value={nest.stats.pelletsCarriedUp.toLocaleString()} />
@@ -115,6 +137,21 @@ export function NestPanel({
           <Row label="Deepest point" value={`${nest.stats.maxDepth} cells down`} />
 
           {nest.queen && <QueenSection q={nest.queen} />}
+
+          {nest.life && (
+            <>
+              <h3 className="mt-4 mb-1 text-xs font-medium">Workers</h3>
+              <Row label="Alive now" value={nest.living.toLocaleString()} />
+              <Row label="Close to starving" value={nest.hungryWorkers.toLocaleString()} />
+              <Row label="Meals they ate" value={nest.life.meals.toLocaleString()} />
+              <Row label="Died of hunger, of old age" value={`${nest.life.diedHungry.toLocaleString()}, ${nest.life.diedOld.toLocaleString()}`} />
+              <p className="mt-1 text-xs text-muted">
+                A full worker starves after 20 minutes without food and lives 30 to 50 minutes. It feels its own hunger and can
+                swallow food in its jaws; when to eat, carry or give food away is up to its network. The colony lasts only
+                while it raises young faster than workers die.
+              </p>
+            </>
+          )}
 
           <h3 className="mt-4 mb-1 text-xs font-medium">Where the dug soil is</h3>
           <Row label="On the surface (the mound)" value={nest.soil.surface.toLocaleString()} />

@@ -1,7 +1,9 @@
 import { UG_ROCK, UgEvent, type UndergroundFrame } from '../engine/engine';
 
-/** Activity colours, indexed like underground::activity (digging, hauling, dumping, following, exploring, resting). */
-export const ACTIVITY_COLORS = ['#e3b25b', '#d8c3a0', '#9ec28a', '#c99ab5', '#8d867c', '#5b5650'] as const;
+/** Activity colours, indexed like underground::activity (digging, hauling, dumping, following, exploring, resting, nursing). */
+export const ACTIVITY_COLORS = ['#e3b25b', '#d8c3a0', '#9ec28a', '#c99ab5', '#8d867c', '#5b5650', '#e58f7b'] as const;
+/** What an ant holds in its jaws down here, indexed by antCarry (nothing, soil, food). */
+export const LOAD_COLORS = ['', '#8a6443', '#e8c14a'] as const;
 
 const SKY_TOP = [24, 22, 20];
 const SKY_LOW = [44, 38, 32];
@@ -245,6 +247,12 @@ export class NestRenderer {
       ctx.fill();
     }
 
+    ctx.fillStyle = LOAD_COLORS[2];
+    for (let i = 0; i + 2 < f.food.length; i += 3) {
+      ctx.beginPath();
+      ctx.arc(ox + (f.food[i] + 0.5) * s, oy + (f.food[i + 1] + f.ground + 0.7) * s, Math.max(1.5, s * 0.22), 0, Math.PI * 2);
+      ctx.fill();
+    }
     this.drawQueen(f, ox, oy, s, dpr);
     for (let a = 0; a < f.workers; a++) this.drawAnt(f, a, ox, oy, s);
     if (sel >= 0) {
@@ -388,7 +396,7 @@ export class NestRenderer {
     ctx.ellipse(0.3 * L, 0, 0.12 * L, 0.11 * L, 0, 0, Math.PI * 2);
     ctx.fill();
     if (f.antCarry[a]) {
-      ctx.fillStyle = 'rgb(176, 136, 96)';
+      ctx.fillStyle = LOAD_COLORS[f.antCarry[a]];
       ctx.beginPath();
       ctx.arc(0.5 * L, 0, 0.13 * L, 0, Math.PI * 2);
       ctx.fill();

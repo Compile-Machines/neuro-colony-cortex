@@ -24,8 +24,25 @@ const JOB_RGB = JOB_COLORS.map((c) => new THREE.Color(c));
 const REWARD_RGB = new THREE.Color(0x4ade80);
 const PENALTY_RGB = new THREE.Color(0xf87171);
 const FLASH_MS = 600;
-const EV_GOOD = AntEvent.FoodPicked | AntEvent.FoodDelivered;
+const EV_GOOD = AntEvent.FoodPicked | AntEvent.FoodDelivered | AntEvent.FedNestmate;
 const EV_BAD = AntEvent.FoodDropped;
+
+/** Rows of stones in a wall. */
+const WALL_ROWS = 4;
+
+/** A rounded, slightly lumpy stone about 2 units across: a sphere pushed toward a soft-edged block. */
+function stoneGeometry(): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(1, 18, 12);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const soft = (x ** 4 + y ** 4 + z ** 4) ** 0.25;
+    const k = (1 / soft) * (1 + 0.045 * Math.sin(3.1 * x + 1.3) * Math.cos(2.7 * z) + 0.035 * Math.sin(4.3 * y + 2.1 * x));
+    p.setXYZ(i, x * k, y * k, z * k);
+  }
+  g.computeVertexNormals();
+  return g;
+}
 
 /** Deterministic per-cell jitter so objects don't all face the same way. */
 function hash01(i: number, salt: number): number {
@@ -293,18 +310,31 @@ export class World3D {
     this.water = this.waterObj.mesh;
     this.staticGroup.add(this.water);
 
-    // Walls: stone blocks.
+    // Walls: dry stone, rounded rocks of mixed size and shade stacked in rows over each cell.
     const wallCells: number[] = [];
     for (let i = 0; i < n; i++) if (s.wall[i]) wallCells.push(i);
     if (wallCells.length) {
-      const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1.8, 1), new THREE.MeshStandardMaterial({ color: 0x6d737d, roughness: 0.85 }), wallCells.length);
-      wallCells.forEach((i, k) => {
-        this.tmp.position.set((i % W) + 0.5, this.heights[i] + 0.7, Math.floor(i / W) + 0.5);
-        this.tmp.rotation.set(0, 0, 0);
-        this.tmp.scale.set(1, 0.9 + hash01(i, 1) * 0.3, 1);
-        this.tmp.updateMatrix();
-        walls.setMatrixAt(k, this.tmp.matrix);
-      });
+      const walls = new THREE.InstancedMesh(stoneGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.92 }), wallCells.length * WALL_ROWS * 2);
+      const shade = new THREE.Color();
+      let k = 0;
+      for (const i of wallCells) {
+        const x = (i % W) + 0.5, y = Math.floor(i / W) + 0.5;
+        for (let r = 0; r < WALL_ROWS; r++) {
+          for (let half = 0; half < 2; half++) {
+            const key = i * WALL_ROWS * 2 + r * 2 + half;
+            const jitter = (salt: number) => hash01(key, salt) - 0.5;
+            // Rows alternate direction, so joints do not line up.
+            const along = (half - 0.5) * 0.52 + jitter(51) * 0.12, across = jitter(52) * 0.16;
+            const [dx, dy] = r % 2 ? [across, along] : [along, across];
+            this.tmp.position.set(x + dx, this.heights[i] + 0.2 + r * 0.46 + jitter(53) * 0.08, y + dy);
+            this.tmp.rotation.set(jitter(54) * 0.35, (r % 2 ? Math.PI / 2 : 0) + jitter(55) * 0.6, jitter(56) * 0.35);
+            this.tmp.scale.set(0.4 + hash01(key, 57) * 0.1, 0.28 + hash01(key, 58) * 0.08, 0.56 + hash01(key, 59) * 0.1);
+            this.tmp.updateMatrix();
+            walls.setMatrixAt(k, this.tmp.matrix);
+            walls.setColorAt(k++, shade.setHSL(0.08 + hash01(key, 60) * 0.04, 0.05 + hash01(key, 61) * 0.07, 0.17 + hash01(key, 62) * 0.16));
+          }
+        }
+      }
       walls.castShadow = walls.receiveShadow = true;
       this.staticGroup.add(walls);
     }
@@ -508,6 +538,15 @@ export class World3D {
       this.shown.y.set(this.cur.y);
       this.shown.h.set(this.cur.h);
       this.needsSnap = false;
+    }
+    // A newborn in a dead ant's place starts where it hatched; it does not slide there.
+    const before = this.frame?.antAlive;
+    for (let a = 0; before && a < Math.min(count, before.length); a++) {
+      if (!before[a] && f.antAlive[a]) {
+        this.prev.x[a] = this.shown.x[a] = this.cur.x[a];
+        this.prev.y[a] = this.shown.y[a] = this.cur.y[a];
+        this.prev.h[a] = this.shown.h[a] = this.cur.h[a];
+      }
     }
     if (this.frame) this.frameGap = Math.min(200, Math.max(16, now - this.frameAt));
     this.frameAt = now;

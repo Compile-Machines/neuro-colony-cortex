@@ -1,0 +1,16 @@
+{
+  "name": "neuro-colony-cortex-desktop",
+  "productName": "Neuro Colony Cortex",
+  "private": true,
+  "version": "0.1.0",
+  "main": "main.cjs",
+  "scripts": {
+    "build:ui": "npm --prefix ../ui run build -- --outDir ../desktop/ui-dist --emptyOutDir",
+    "prestart": "npm run build:ui",
+    "start": "electron .",
+    "open": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.8.2"
+  }
+}

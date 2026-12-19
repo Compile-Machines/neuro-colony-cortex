@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
-import { Tool } from '../engine/engine';
+import { BRAIN_LAYOUT, Tool } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import type { FollowMode, Interaction } from '../render3d/World3D';
 import type { LiveFrame, RunRequest, SimSpeed } from '../workers/protocol';
 import { BrainView } from './BrainView';
-import { btn, btnLink, btnPrimary, FieldLabel, Listbox, Panel, Row, Segmented, Toggle } from './controls';
+import { btn, btnLink, btnPrimary, FieldLabel, FoldArrow, Listbox, Panel, Row, Segmented, SidePanel, Toggle, useFolded } from './controls';
 import { Inspector } from './Inspector';
 import { LearningPanel } from './LearningPanel';
 import { ReportPanel } from './ReportPanel';
@@ -14,7 +14,7 @@ import { NestPanel } from './NestPanel';
 import { NestView } from './NestView';
 import { AntBrainView } from './AntBrainView';
 import { Splitter } from './Splitter';
-import { type BrainRecord, useTraining } from './useTraining';
+import { COLONY_BRAIN, type BrainRecord, useTraining } from './useTraining';
 import { useSimulation } from './useSimulation';
 import { World3DView, WorldMapView } from './WorldView';
 
@@ -29,12 +29,20 @@ function nestLines(f: LiveFrame | null): string[] {
   if (q) {
     const st = q.stats;
     lines.push(
-      `Queen: ${st.eggsLaid} eggs laid and ${st.workersBorn} new workers born so far; brood now ${st.eggs} eggs, ${st.larvae} larvae, ${st.pupae} pupae. Colony size now ${u.colony} ants.`,
+      `Queen: ${st.eggsLaid} eggs laid and ${st.workersBorn} new workers born so far; brood now ${st.eggs} eggs, ${st.larvae} larvae, ${st.pupae} pupae. Colony size now ${u.living} living ants.`,
       st.reserve > 0
         ? `The queen is still laying from her founding reserve (${st.reserve} eggs left).`
-        : `Her founding reserve is used up: each egg now costs ${q.rules.eggCost} delivered food, and ${st.foodStore} delivered food is waiting (${Math.floor(st.foodStore / q.rules.eggCost)} eggs' worth).`,
+        : `Her founding reserve is used up: each egg now costs ${q.rules.eggCost} food, and ${st.foodStore} food is in the store.`,
     );
+    if (q.needsCare)
+      lines.push(
+        `Ants brought ${st.queenMeals} meals to the queen and ${st.larvaMeals} to larvae so far. Hungry now: ${st.queenHungry ? 'the queen and ' : ''}${st.larvaeHungry} larvae. Larvae starved so far: ${st.larvaeStarved}.`,
+      );
   }
+  if (u.life)
+    lines.push(
+      `Workers get hungry and old. Died of hunger so far: ${u.life.diedHungry}; of old age: ${u.life.diedOld}. Meals workers ate themselves: ${u.life.meals}. Workers close to starving now: ${u.hungryWorkers}.`,
+    );
   return lines;
 }
 
@@ -87,8 +95,14 @@ const MIN_ANTS = 50;
 const LEFT_MIN = 180, LEFT_MAX = 520, RIGHT_MIN = 260, RIGHT_MAX = 700;
 /** Width of a divider column, and the page padding (p-2). */
 const DIVIDER = 10, PAD = 8;
+/** Width of a side panel that is folded away. */
+const STRIP = 34;
 const MAX_ANTS = 1000;
-const MINDS_DEFAULT = true;
+
+/** Colours of the three kinds of neuron, shared by both brain legends. */
+const BRAIN_KEY = [['bg-data-sense', 'Senses'], ['bg-data-memory', 'Memory'], ['bg-data-action', 'Actions']].map(([c, name]) => (
+  <li key={name} className="flex items-center gap-1.5"><span className={`size-2 rounded-full ${c}`} />{name}</li>
+));
 
 export function App() {
   const [preset, setPreset] = useState(params.get('preset') ?? 'foraging');
@@ -97,11 +111,10 @@ export function App() {
   const [brain, setBrain] = useState<'neural' | 'random' | 'instinct'>(
     params.get('brain') === 'random' ? 'random' : params.get('brain') === 'instinct' ? 'instinct' : 'neural',
   );
-  /** A trained brain loaded into the sandbox (null = the untrained one for this seed). */
-  const [loaded, setLoaded] = useState<BrainRecord | null>(null);
+  /** A trained brain loaded into the sandbox (null = the untrained one for this seed). Ants start
+   *  with the evolved colony brain; ?brain= in the address starts them untrained. */
+  const [loaded, setLoaded] = useState<BrainRecord | null>(params.has('brain') ? null : COLONY_BRAIN);
   const [learnOn, setLearnOn] = useState(false);
-  /** Each ant keeps its own memory and chooses its own goals (engine/src/mind.rs). */
-  const [mindsOn, setMindsOn] = useState(MINDS_DEFAULT);
   const [learnRate, setLearnRate] = useState(0.001);
   const [signals, setSignalsState] = useState({ pheromones: true, antSignals: true, colonySignal: true });
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
@@ -110,15 +123,16 @@ export function App() {
   const [cutaway, setCutaway] = useState(false);
   /** Spectator camera in 3D: fly anywhere, through soil. */
   const [spectate, setSpectate] = useState(params.get('spectate') === '1');
-  /** With an ant selected: show its own network, or the whole colony. */
-  const [brainTab, setBrainTab] = useState<'ant' | 'colony'>('ant');
+  /** With an ant selected: show its own brain, the whole colony with the ant moving through it, or both. */
+  const [brainTab, setBrainTab] = useState<'both' | 'ant' | 'colony'>('both');
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
   const [tool, setTool] = useState<ToolId>('inspect');
   const [brush, setBrush] = useState(2);
   const [removePct, setRemovePct] = useState(30);
   const [selected, setSelected] = useState<number | null>(params.get('ant') !== null ? Number(params.get('ant')) : null);
   const [follow, setFollow] = useState<FollowMode>(params.get('follow') === 'above' ? 'above' : params.get('follow') === '1' ? 'chase' : 'off');
-  const showAntBrain = selected !== null && brain === 'neural' && brainTab === 'ant';
+  const showAntBrain = selected !== null && brain === 'neural' && brainTab !== 'colony';
+  const showColonyBrain = !showAntBrain || brainTab === 'both';
   /** Panel sizes, all adjustable with the dividers and remembered: left and right panel widths
    *  in pixels, and the share of the centre given to the world view (the brain gets the rest). */
   const [layout, setLayoutState] = useState(() => {
@@ -140,6 +154,10 @@ export function App() {
       localStorage.setItem('layout', JSON.stringify(next));
       return next;
     });
+
+  const [leftFolded, setLeftFolded] = useFolded('left panel');
+  const [rightFolded, setRightFolded] = useFolded('right panel');
+  const [barFolded, setBarFolded] = useFolded('bottom bar');
 
   const setup = (kind = brain, b = loaded): RunRequest => ({
     presetId: preset,
@@ -166,14 +184,11 @@ export function App() {
   useEffect(() => {
     if (selected === null) setFollow('off');
   }, [selected]);
-  // The worker sends the selected ant's own weights and mind (the inspector shows the mind).
+  // The worker sends the selected ant's own weights.
   const watched = brain === 'neural' ? selected : null;
   useEffect(() => {
     sim.watchAnt(watched);
   }, [watched]);
-  useEffect(() => {
-    sim.setMinds(mindsOn);
-  }, [mindsOn]);
   const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
   const reporter = useReporter({
@@ -249,12 +264,12 @@ export function App() {
   };
 
   const alive = s?.stats.antsAlive ?? 0;
-  const neurons = alive * 32;
+  const neurons = alive * (BRAIN_LAYOUT.nI + BRAIN_LAYOUT.nH + BRAIN_LAYOUT.nO + 1);
 
   return (
     <div
       className="grid h-full grid-rows-[auto_1fr_auto] gap-y-2 p-2"
-      style={{ gridTemplateColumns: `${layout.left}px ${DIVIDER}px minmax(0, 1fr) ${DIVIDER}px ${layout.right}px` }}
+      style={{ gridTemplateColumns: `${leftFolded ? STRIP : layout.left}px ${DIVIDER}px minmax(0, 1fr) ${DIVIDER}px ${rightFolded ? STRIP : layout.right}px` }}
     >
       {/* Top: name and lesson */}
       <header className="col-span-full flex flex-wrap items-center gap-x-8 gap-y-2 px-2 pt-1">
@@ -276,7 +291,7 @@ export function App() {
       </header>
 
       {/* Left: world, sandbox and experiment settings */}
-      <aside className="min-h-0 overflow-y-auto rounded-lg border border-line bg-surface">
+      <SidePanel label="Settings" side="left" folded={leftFolded} onFold={setLeftFolded}>
         <Panel title="World">
           <div className="space-y-3">
             <div className="space-y-1.5">
@@ -319,6 +334,11 @@ export function App() {
                       Switch to untrained
                     </button>
                   )}
+                  {loaded !== COLONY_BRAIN && (
+                    <button className={`${btnLink} mt-0.5 block text-xs`} onClick={() => loadBrain(COLONY_BRAIN)}>
+                      Switch to the evolved colony brain
+                    </button>
+                  )}
                 </p>
               )}
             </div>
@@ -346,7 +366,6 @@ export function App() {
           </label>
           <button className={`${btn} mt-2 w-full`} onClick={() => sim.removeFraction(removePct / 100)}>Remove {removePct}% now</button>
           <div className="mt-3">
-            <Toggle label="Own decisions" checked={mindsOn} onChange={setMindsOn} hint="Each ant remembers places, weighs its goals and learns from the outcome (network brains only)" />
             <Toggle label="Pheromones" checked={signals.pheromones} onChange={(v) => setSignal('pheromones', v)} />
             <Toggle label="Ant-to-ant signals" checked={signals.antSignals} onChange={(v) => setSignal('antSignals', v)} hint="Spikes carried between ants that touch" />
             <Toggle label="Colony signal" checked={signals.colonySignal} onChange={(v) => setSignal('colonySignal', v)} hint="Average colony activity fed back to every ant" />
@@ -359,17 +378,21 @@ export function App() {
           <Toggle label="Food scent" checked={layers.scent} onChange={(v) => setLayer('scent', v)} />
           <Toggle label="Water" checked={layers.water} onChange={(v) => setLayer('water', v)} />
         </Panel>
-      </aside>
-      <Splitter
-        label="Resize left panel"
-        value={layout.left}
-        min={LEFT_MIN}
-        max={LEFT_MAX}
-        step={10}
-        reset={272}
-        onChange={(v) => setLayout('left', v)}
-        fromPointer={(x, box) => x - box.left - PAD - DIVIDER / 2}
-      />
+      </SidePanel>
+      {leftFolded ? (
+        <div />
+      ) : (
+        <Splitter
+          label="Resize left panel"
+          value={layout.left}
+          min={LEFT_MIN}
+          max={LEFT_MAX}
+          step={10}
+          reset={272}
+          onChange={(v) => setLayout('left', v)}
+          fromPointer={(x, box) => x - box.left - PAD - DIVIDER / 2}
+        />
+      )}
 
       {/* Center: colony world and brain side by side */}
       <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${layout.split}fr) ${DIVIDER}px minmax(0, ${1 - layout.split}fr)` }}>
@@ -380,7 +403,6 @@ export function App() {
               {(() => {
                 // Say why the nest might look empty: paused, switched off, or ants that cannot dig yet.
                 const untrained = brain === 'neural' && !loaded;
-                const busy = training.pretrain.status === 'running';
                 if (running && !untrained && s?.underground) return null;
                 return (
                   <div className="absolute inset-x-3 top-14 mx-auto max-w-sm rounded-lg border border-line bg-surface/95 p-3 text-[13px] shadow-lg">
@@ -392,21 +414,16 @@ export function App() {
                         {untrained && (
                           <p className="mb-2 text-muted">
                             The ants have untrained brains (random weights), so few find the entrance and those that do barely dig. With
-                            pretrained brains they walk in, dig, and carry soil up to the surface.
+                            the evolved colony brain they dig, carry soil up, and feed the queen and larvae.
                           </p>
                         )}
                         <div className="flex flex-wrap gap-1.5">
                           {!running && <button className={btnPrimary} onClick={() => sim.play()}>Play</button>}
-                          {untrained &&
-                            (training.pretrained ? (
-                              <button className={running ? btnPrimary : btn} onClick={() => { loadBrain(training.pretrained); sim.play(); }}>
-                                Use pretrained brain
-                              </button>
-                            ) : (
-                              <button className={running ? btnPrimary : btn} disabled={busy} onClick={() => training.startPretrain(seed)}>
-                                {busy ? 'Pretraining...' : 'Pretrain (a few seconds)'}
-                              </button>
-                            ))}
+                          {untrained && (
+                            <button className={running ? btnPrimary : btn} onClick={() => { loadBrain(COLONY_BRAIN); sim.play(); }}>
+                              Use the evolved colony brain
+                            </button>
+                          )}
                         </div>
                       </>
                     )}
@@ -468,26 +485,31 @@ export function App() {
           fromPointer={(x, box) => (x - box.left) / box.width}
         />
         <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
-          {showAntBrain ? (
-            <AntBrainView attach={sim.attachAntBrain} info={sim.info} />
-          ) : (
-            <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
+          {showAntBrain && (
+            <div className={`absolute inset-x-0 top-0 ${showColonyBrain ? 'h-[58%] border-b border-line' : 'h-full'}`}>
+              <AntBrainView attach={sim.attachAntBrain} info={sim.info} />
+              <ul className={`pointer-events-none absolute inset-x-3.5 flex flex-wrap gap-x-3 text-[11px] text-muted ${showColonyBrain ? 'bottom-1.5' : 'bottom-8'}`}>
+                {BRAIN_KEY}
+                <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#3f7fc4]" />Wiring</li>
+                <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#ffe3ae]" />Excites now</li>
+                <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#f0705c]" />Inhibits now</li>
+              </ul>
+            </div>
+          )}
+          {showColonyBrain && (
+            <div className={`absolute inset-x-0 bottom-0 ${showAntBrain ? 'h-[42%]' : 'h-full'}`}>
+              <BrainView attachBrain={sim.attachBrain} events={brainEvents} selected={selected} />
+              {showAntBrain && <h2 className="pointer-events-none absolute top-2.5 left-3.5 text-[13px] font-semibold">Ant {selected} in the colony brain</h2>}
+            </div>
           )}
           <div className="pointer-events-none absolute top-3 left-3.5">
             <h2 className="text-[13px] font-semibold">{showAntBrain ? `Ant ${selected}'s own brain` : 'Colony brain'}</h2>
-            <ul className="mt-1.5 space-y-0.5 text-xs text-muted">
-              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-sense" />Senses</li>
-              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-memory" />Memory</li>
-              <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-data-action" />Actions</li>
-              {showAntBrain ? (
-                <>
-                  <li className="flex items-center gap-2"><span className="h-0.5 w-3 bg-[#f0d9a8]" />Excites (signal this tick)</li>
-                  <li className="flex items-center gap-2"><span className="h-0.5 w-3 bg-danger" />Inhibits (signal this tick)</li>
-                </>
-              ) : (
+            {!showAntBrain && (
+              <ul className="mt-1.5 space-y-0.5 text-xs text-muted">
+                {BRAIN_KEY}
                 <li className="flex items-center gap-2"><span className="size-2 rounded-full bg-ink" />Colony neuron (job colour)</li>
-              )}
-            </ul>
+              </ul>
+            )}
           </div>
           <p className="pointer-events-none absolute right-3.5 bottom-2.5 text-right text-xs text-muted tabular-nums">
             {!s
@@ -506,7 +528,7 @@ export function App() {
             <div className="absolute top-2.5 right-2.5 flex gap-1.5">
               {brain === 'neural' && (
                 <div className="rounded-md bg-canvas/85">
-                  <Segmented label="Brain view" value={brainTab} onChange={setBrainTab} options={[{ value: 'ant', label: `Ant ${selected}` }, { value: 'colony', label: 'Colony' }]} />
+                  <Segmented label="Brain view" value={brainTab} onChange={setBrainTab} options={[{ value: 'both', label: 'Both' }, { value: 'ant', label: `Ant ${selected}` }, { value: 'colony', label: 'Colony' }]} />
                 </div>
               )}
               <button className={btn} onClick={() => setSelected(null)}>Deselect</button>
@@ -515,18 +537,22 @@ export function App() {
         </div>
       </main>
 
-      <Splitter
-        label="Resize right panel"
-        value={layout.right}
-        min={RIGHT_MIN}
-        max={RIGHT_MAX}
-        step={10}
-        reset={340}
-        onChange={(v) => setLayout('right', v)}
-        fromPointer={(x, box) => box.right - PAD - DIVIDER / 2 - x}
-      />
+      {rightFolded ? (
+        <div />
+      ) : (
+        <Splitter
+          label="Resize right panel"
+          value={layout.right}
+          min={RIGHT_MIN}
+          max={RIGHT_MAX}
+          step={10}
+          reset={340}
+          onChange={(v) => setLayout('right', v)}
+          fromPointer={(x, box) => box.right - PAD - DIVIDER / 2 - x}
+        />
+      )}
       {/* Right: current brain, learning, inspector, readouts */}
-      <aside className="min-h-0 overflow-y-auto rounded-lg border border-line bg-surface">
+      <SidePanel label="Details" side="right" folded={rightFolded} onFold={setRightFolded}>
         <Panel title="Running now">
           <p className="text-[15px] font-medium">{s?.controller ?? 'Starting'}</p>
           <p className="mt-1 text-xs text-muted">
@@ -595,30 +621,43 @@ export function App() {
           <p className="font-mono text-xs break-all">{s?.stateHash ?? '-'}</p>
           <p className="mt-1 text-xs text-muted">Same settings and no edits give the same fingerprint at the same tick.</p>
         </Panel>
-      </aside>
+      </SidePanel>
 
-      {/* Bottom: playback */}
-      <footer className="col-span-full flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2">
-        <button className={`${btnPrimary} min-w-24`} onClick={() => (running ? sim.pause() : sim.play())}>{running ? 'Pause' : 'Play'}</button>
-        <button className={btn} disabled={running} onClick={() => sim.step(1)}>Step 1 tick</button>
-        <button className={btn} disabled={running} onClick={() => sim.step(TICKS_PER_SECOND)}>Step 1 s</button>
-        <span className="ml-5 text-[13px] text-muted">Speed</span>
-        <div className="w-64">
-          <Segmented
-            label="Speed"
-            value={String(speedIdx)}
-            onChange={(v) => {
-              const i = Number(v);
-              setSpeedIdx(i);
-              sim.setSpeed(SPEEDS[i].value);
-            }}
-            options={SPEEDS.map((sp, i) => ({ value: String(i), label: sp.label }))}
-          />
-        </div>
+      {/* Bottom: playback. Folded, it keeps only Play and the speed readout. */}
+      <footer className={`col-span-full flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 ${barFolded ? 'py-0.5' : 'py-2'}`}>
+        <button className={barFolded ? `${btnLink} min-w-12 py-1 text-left` : `${btnPrimary} min-w-24`} onClick={() => (running ? sim.pause() : sim.play())}>{running ? 'Pause' : 'Play'}</button>
+        {!barFolded && (
+          <>
+            <button className={btn} disabled={running} onClick={() => sim.step(1)}>Step 1 tick</button>
+            <button className={btn} disabled={running} onClick={() => sim.step(TICKS_PER_SECOND)}>Step 1 s</button>
+            <span className="ml-5 text-[13px] text-muted">Speed</span>
+            <div className="w-64">
+              <Segmented
+                label="Speed"
+                value={String(speedIdx)}
+                onChange={(v) => {
+                  const i = Number(v);
+                  setSpeedIdx(i);
+                  sim.setSpeed(SPEEDS[i].value);
+                }}
+                options={SPEEDS.map((sp, i) => ({ value: String(i), label: sp.label }))}
+              />
+            </div>
+          </>
+        )}
         {sim.error && <span className="text-[13px] text-danger">Error: {sim.error}</span>}
         <span className="ml-auto text-xs text-muted tabular-nums">
           {running ? (s?.measuredTicksPerSec ?? 0).toFixed(0) : 0} ticks/s measured, {TICKS_PER_SECOND} ticks = 1 simulated second
         </span>
+        <button
+          className="flex items-center rounded-md p-1.5 text-muted hover:bg-raised hover:text-ink"
+          aria-expanded={!barFolded}
+          aria-label="Playback bar"
+          title={barFolded ? 'Open the playback bar' : 'Fold the playback bar'}
+          onClick={() => setBarFolded(!barFolded)}
+        >
+          <FoldArrow to={barFolded ? 'up' : 'down'} />
+        </button>
       </footer>
     </div>
   );

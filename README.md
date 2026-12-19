@@ -18,12 +18,25 @@ A local web app where an ant colony works as one brain. A simplified model, not 
 URL options: `?preset=stream&seed=7&ants=400&speed=3&autoplay=1&brain=random&view=map&ant=7&follow=1`
 (speed index: 0=1x, 1=2x, 2=5x, 3=20x, 4=max)
 
+## Desktop app
+
+The same UI in its own window (Electron). It asks for the fast graphics card, which browsers on
+laptops with two cards usually don't use. Run `npm install` in `ui` once first, then:
+
+    cd desktop
+    npm install
+    npm start          # builds the engine and UI, then opens the window
+    npm run open       # opens the last build without rebuilding
+
+F11 is full screen, F12 opens the developer tools. Brains and layout saved in a browser are not
+shared with the desktop app.
+
 ## Sandbox
 
 - **World (left of centre):** 3D or flat map. Drag to orbit, scroll to zoom. Click an ant to
   select it; "Follow ant" gives a chase camera.
-- **Colony brain (right of centre):** every ant is a cluster of its 32 real neurons
-  (13 senses blue, 12 memory violet, 6 actions gold, 1 colony neuron in its job colour).
+- **Colony brain (right of centre):** every ant is a cluster of its 50 real neurons
+  (22 senses blue, 20 memory violet, 7 actions gold, 1 colony neuron in its job colour).
   Clusters sit where their ants are (a topographic map), so ants that meet are neighbours and
   the links between them are short. Brightness is the real value; a pulse runs along a link
   only when the engine reports a spike crossing it. Click a cluster to select that ant.
@@ -59,29 +72,54 @@ soil. "Spectator" (3D view) is a free camera that flies through soil, like a gam
 spectator mode: W A S D to fly, Space and Shift for up and down, Ctrl for faster, click (or
 drag) to look with the mouse, scroll to change speed, Escape to leave. Tunnel walls face into
 their tunnels, so from inside the soil the near walls fall away and the tunnels around the
-camera show; a lamp travels with the camera, and the surface is hidden while it is underground. Simplified: soil does not cave in, one entrance, food is stored at the surface.
+camera show; a lamp travels with the camera, and the surface is hidden while it is underground. Simplified: soil does not cave in, one entrance, the food store is at the entrance.
 
 **The queen** (`engine/src/queen.rs`) lives in the founding chamber while the nest is open.
-She lays at most one egg every 15 simulated seconds: the first 8 from her founding reserve,
+She lays at most one egg every 10 simulated seconds: the first 8 from her founding reserve,
 then each costs 2 food the foragers delivered, so the colony grows as fast as it forages.
 Egg 30 s, larva 45 s, pupa 30 s, then a new worker joins the colony underground with the
 founding brain plus its own small differences (not what older ants learned). Up to 1000 ants.
 Her rules are written, not learned. With the nest closed there is no queen and no growth, so
 training and comparisons are unaffected. Tests: `engine/tests/queen.rs`.
 
+**Caring for the colony**: food only helps once it lies beside a hungry queen or larva, who then
+eats it. An unfed queen stops laying; an unfed larva stops growing and starves after 3 minutes.
+Ants get senses (the smell of hunger along the tunnels, food within reach, food in their jaws) and
+a body that can pick up and put down. No rule tells them to nurse and nothing steers them: it was
+found by evolution, scored by meals eaten and workers raised (`evolve.rs`), starting from brains
+that had only learned to forage. On 12 worlds never trained on (200 ants, 20 simulated
+minutes), evolved colonies raised 63 workers on average; with the foraging-only brain 0.1, untrained 0.
+The app starts with that brain (`ui/src/engine/colonyBrain.json`; `?brain=neural` starts untrained).
+Designed by hand: the body, the senses, the queen's rules, and what counts as reward.
+Make a new one: `cargo run --release --example evolve_nest -- out.json 100 40 2 4000 100 1`. Check it:
+`cargo run --release --example care_eval -- out.json 12 12000 200 900 40`. Tests: `engine/tests/care.rs`.
+
+**Hunger and old age** (`engine/src/life.rs`, on together with caring): a full worker starves after
+20 simulated minutes without food and dies of old age at 30 to 50 minutes, so a colony lasts only
+while it feeds itself and raises young. An ant feels its own hunger and age, and has an "eat" action
+that swallows food in its jaws if it has room for it. When to eat, carry or give food away is up to its
+network. Newborns take the places of the dead, each with its own brain.
+
+**Harder worlds** (presets): "Behind the wall" and "Across the water" put all food past a wall or deep
+water with two gaps, in different places for every seed; in "Food runs out" a patch eaten bare is gone
+and a new one appears elsewhere. Antennae feel walls and deep water to each side. Nothing tells ants
+where the gaps are.
+
 ## Following and inspecting one ant
 
-Click an ant (in 3D, Map or Nest). The brain panel shows that ant's own network in 3D: senses,
-memory and actions lit by their live values, each connection by the signal it carries this
-tick (its weight times the activity feeding it). Underneath: how far its weights have drifted
+Click an ant (in 3D, Map or Nest). The brain panel shows that ant's own brain as a
+connectome: all its neurons and connections, placed by its wiring (strongly connected neurons sit
+closer). Blue is the wiring; a connection lights up with the signal it carries this tick (its weight
+times the activity feeding it). Point at a neuron to see only its connections. Below it, the whole
+colony brain stays in view with that ant marked and its path drawn. Underneath: how far its weights have drifted
 from the founding brain and the reward it has earned. The Inspector shows every neuron with a
 short history line. "Follow" keeps the camera on it (behind it or from above in 3D, centred in
 Map and Nest), and follows it down into the cutaway when it goes underground. Escape stops.
 
 ## Machine learning (all from scratch, no ML libraries)
 
-The ant brain is a small recurrent network (13 senses, 12 memory neurons in mirrored
-left/right halves, 6 actions). Every ant has its own copy: at birth, the founding brain plus
+The ant brain is a small recurrent network (22 senses, 20 memory neurons in mirrored
+left/right halves, 7 actions; brains saved by older versions still load and act the same). Every ant has its own copy: at birth, the founding brain plus
 small random differences (`brain::individual`), so no two ants are wired alike. (32 memory
 neurons were measured and not kept: 2.5 to 3 times slower and worse at imitation for the same
 training.) Three kinds of learning:
@@ -111,29 +149,6 @@ off. The tests in `engine/tests/learning.rs` check, on unseen worlds: pretrained
 untrained, personal learning during life does not harm a pretrained colony, evolution improves
 on its start. With the Lamarckian option, the learned weights an individual passes on are those of its colony's best ant.
 Nothing in the demonstrator or rewards knows about walls or dams: building has to be learned.
-
-## Own decisions (`engine/src/mind.rs`)
-
-Above the network, which handles reflexes every tick, each ant has its own mind that works over
-seconds. It remembers up to three food places, picks one of four goals (follow instinct, go to
-remembered food, explore, back away from trouble), thinks again when something goes wrong, and
-learns from the outcome what each goal is worth. Ants that touch can pass on a food place. The
-goals are designed by hand; the preferences start at zero and are learned. The inspector shows
-the choice, what the ant expected and how it turned out. "Own decisions" switches it off.
-
-Measured with a pretrained brain, 150 ants, 10 simulated minutes, 8 worlds used for neither
-training nor tuning (`cargo run --release --example mind_eval -- 8 6000 150 20000`). Food
-delivered compared with the network alone:
-
-| World | Learned choices | Random choices (control) |
-| --- | --- | --- |
-| Foraging, nest open | +23% | +14% |
-| Foraging, nest closed | +12% | +12% |
-| Stream, nest open | +18% | +20% |
-| Stream, nest closed | +11% | +11% |
-
-So memory and exploring bring most of the gain; learned choosing adds to it only in the first
-case. This models decision making; it is not evidence that the ants feel or are aware.
 
 ## Colony reports (local AI)
 
@@ -168,8 +183,9 @@ still appear. Nothing leaves the machine.
   - `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data `WorldConfig` (+ presets)
   - `water.rs` height-field water: flows downhill, walls stop it, material slows it, gaps leak
   - `field.rs` trail pheromone and food scent: spread and evaporate
-  - `ants.rs` senses (13 inputs) and actions (6 outputs); `controller.rs` decides outputs
-  - `brain.rs` recurrent ant network (12 memory neurons) from a flat genome
+  - `ants.rs` senses (22 inputs) and actions (7 outputs); `controller.rs` decides outputs
+  - `brain.rs` recurrent ant network (20 memory neurons) from a flat genome
+  - `life.rs` hunger, eating, old age; `queen.rs` queen and brood; `underground.rs` the nest
   - `colony.rs` colony brain: each ant is a spiking neuron; encounters make temporary links
   - `edit.rs` sandbox edits (paint, erase, remove ants)
   - `instinct.rs` the demonstrator; `supervised.rs` pretraining; `learning.rs` rewards and

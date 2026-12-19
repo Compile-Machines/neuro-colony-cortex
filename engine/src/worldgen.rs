@@ -37,6 +37,29 @@ pub struct FoodConfig {
     /// A patch never grows back past its starting amount.
     #[serde(default)]
     pub regrow_per_minute: f64,
+    /// A patch that is eaten bare is gone, and a new one appears somewhere else.
+    #[serde(default)]
+    pub moves: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarrierKind {
+    #[default]
+    None,
+    Wall,
+    Water,
+}
+
+/// A line right across the map between the nest and all the food, with a few gaps to get through.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Barrier {
+    pub kind: BarrierKind,
+    pub x: f64,
+    pub thickness: f64,
+    pub gaps: u32,
+    pub gap_width: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +96,8 @@ pub struct WorldConfig {
     pub walls: u32,
     pub stream: StreamConfig,
     pub pond: PondConfig,
+    #[serde(default)]
+    pub barrier: Barrier,
 }
 
 impl WorldConfig {
@@ -83,13 +108,38 @@ impl WorldConfig {
             height: 96,
             terrain: Terrain { roughness: 0.25, slope: 0.0, hills: 0.0 },
             nest: NestConfig { x: 0.3, y: 0.5, radius: 3 },
-            food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0, regrow_per_minute: 90.0 },
+            food: FoodConfig { clusters: 5, per_cluster: 40, spread: 3.0, min_nest_distance: 18.0, regrow_per_minute: 90.0, moves: false },
             twigs: 60,
             pebbles: 60,
             walls: 6,
             stream: StreamConfig { enabled: false, x: 0.65, width: 5.0, depth: 0.6, flow: 0.012, meander: 4.0 },
             pond: PondConfig { enabled: true, x: 0.75, y: 0.25, radius: 7.0 },
+            barrier: Barrier::default(),
         }
+    }
+
+    /// All the food lies behind a long wall with two gaps, in different places every time.
+    pub fn walled() -> Self {
+        let mut w = Self::foraging();
+        w.pond.enabled = false;
+        w.barrier = Barrier { kind: BarrierKind::Wall, x: 0.48, thickness: 2.0, gaps: 2, gap_width: 9.0 };
+        w
+    }
+
+    /// All the food lies across deep water, with two dry crossings.
+    pub fn river() -> Self {
+        let mut w = Self::foraging();
+        w.pond.enabled = false;
+        w.terrain.roughness = 0.05;
+        w.barrier = Barrier { kind: BarrierKind::Water, x: 0.48, thickness: 6.0, gaps: 2, gap_width: 9.0 };
+        w
+    }
+
+    /// Few patches; each is eaten bare once, then food is somewhere else.
+    pub fn scarce() -> Self {
+        let mut w = Self::foraging();
+        w.food = FoodConfig { clusters: 3, per_cluster: 80, spread: 3.0, min_nest_distance: 18.0, regrow_per_minute: 0.0, moves: true };
+        w
     }
 
     /// Steep valley with a stream running top to bottom and plenty of loose material.
@@ -101,12 +151,13 @@ impl WorldConfig {
             height: 96,
             terrain: Terrain { roughness: 0.2, slope: 4.0, hills: 0.0 },
             nest: NestConfig { x: 0.22, y: 0.5, radius: 3 },
-            food: FoodConfig { clusters: 3, per_cluster: 30, spread: 3.0, min_nest_distance: 16.0, regrow_per_minute: 15.0 },
+            food: FoodConfig { clusters: 3, per_cluster: 30, spread: 3.0, min_nest_distance: 16.0, regrow_per_minute: 15.0, moves: false },
             twigs: 220,
             pebbles: 220,
             walls: 0,
             stream: StreamConfig { enabled: true, x: 0.62, width: 5.0, depth: 0.6, flow: 0.012, meander: 4.0 },
             pond: PondConfig { enabled: false, x: 0.5, y: 0.5, radius: 6.0 },
+            barrier: Barrier::default(),
         }
     }
 }
@@ -120,12 +171,13 @@ impl WorldConfig {
             height: 192,
             terrain: Terrain { roughness: 0.3, slope: 1.5, hills: 2.2 },
             nest: NestConfig { x: 0.32, y: 0.48, radius: 3 },
-            food: FoodConfig { clusters: 14, per_cluster: 40, spread: 3.5, min_nest_distance: 20.0, regrow_per_minute: 160.0 },
+            food: FoodConfig { clusters: 14, per_cluster: 40, spread: 3.5, min_nest_distance: 20.0, regrow_per_minute: 160.0, moves: false },
             twigs: 300,
             pebbles: 260,
             walls: 0,
             stream: StreamConfig { enabled: true, x: 0.7, width: 5.0, depth: 0.7, flow: 0.012, meander: 9.0 },
             pond: PondConfig { enabled: true, x: 0.5, y: 0.8, radius: 10.0 },
+            barrier: Barrier::default(),
         }
     }
 }
@@ -141,6 +193,9 @@ pub fn presets() -> Vec<Preset> {
     vec![
         Preset { id: "wild", label: "Wild valley (large, hills, stream, pond)", config: WorldConfig::wild() },
         Preset { id: "foraging", label: "Open field (food, pond)", config: WorldConfig::foraging() },
+        Preset { id: "walled", label: "Behind the wall (food past two gaps)", config: WorldConfig::walled() },
+        Preset { id: "river", label: "Across the water (two crossings)", config: WorldConfig::river() },
+        Preset { id: "scarce", label: "Food runs out (and turns up elsewhere)", config: WorldConfig::scarce() },
         Preset { id: "stream", label: "Stream valley (water, material)", config: WorldConfig::stream() },
     ]
 }
@@ -165,6 +220,28 @@ fn value_noise(rng: &mut Rng, w: usize, h: usize, cell: f64) -> Vec<f64> {
         }
     }
     out
+}
+
+/// Put food patch `i` somewhere new, with a full load of food.
+pub fn place_patch(w: &mut World, rng: &mut Rng, i: usize) {
+    let (nx, ny) = (w.nests[0].x, w.nests[0].y);
+    let open = |w: &World, x: f32, y: f32| w.cell_at(x, y).filter(|&c| w.wall[c] == 0 && w.nest[c] == 0 && w.water[c] <= crate::constants::WADE_DEPTH);
+    for _ in 0..50 {
+        let x = rng.range(f64::from(w.food_from_x).max(4.0), w.width as f64 - 4.0) as f32;
+        let y = rng.range(4.0, w.height as f64 - 4.0) as f32;
+        w.food_patches[i].x = x;
+        w.food_patches[i].y = y;
+        if libm::hypotf(x - nx, y - ny) >= w.food_min_distance && open(w, x, y).is_some() {
+            break;
+        }
+    }
+    let p = w.food_patches[i];
+    for _ in 0..p.capacity {
+        let (x, y) = (p.x + rng.normal() as f32 * p.spread, p.y + rng.normal() as f32 * p.spread);
+        if let Some(c) = open(w, x, y).filter(|&c| w.food[c] < MAX_FOOD_PER_CELL) {
+            w.food[c] += 1;
+        }
+    }
 }
 
 pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
@@ -232,6 +309,33 @@ pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
         }
     }
 
+    // Barrier: a wall or a water-filled trench from top to bottom, with gaps.
+    let b = &cfg.barrier;
+    if b.kind != BarrierKind::None {
+        let x0 = b.x * w as f64;
+        // One gap somewhere in each equal part of the height.
+        let part = h as f64 / f64::from(b.gaps.max(1));
+        let gaps: Vec<f64> = (0..b.gaps).map(|g| part * f64::from(g) + rng.range(b.gap_width / 2.0 + 1.0, part - b.gap_width / 2.0 - 1.0)).collect();
+        for y in 0..h {
+            if gaps.iter().any(|g| (y as f64 + 0.5 - g).abs() < b.gap_width / 2.0) {
+                continue;
+            }
+            for x in (x0 as usize)..((x0 + b.thickness) as usize).min(w) {
+                let i = y * w + x;
+                if b.kind == BarrierKind::Wall {
+                    world.wall[i] = 1;
+                } else {
+                    world.elevation[i] = -1.2;
+                    world.water[i] = 1.0;
+                    pond[i] = 1;
+                }
+            }
+        }
+        world.food_from_x = (x0 + b.thickness + 6.0) as f32;
+    }
+    world.food_moves = cfg.food.moves;
+    world.food_min_distance = cfg.food.min_nest_distance as f32;
+
     // Nest.
     let nx = (cfg.nest.x * w as f64) as i32;
     let ny = (cfg.nest.y * h as f64) as i32;
@@ -274,7 +378,7 @@ pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
     for _ in 0..cfg.food.clusters {
         let (mut cx, mut cy) = (0.0, 0.0);
         for _ in 0..50 {
-            cx = rng.range(4.0, w as f64 - 4.0);
+            cx = rng.range(f64::from(world.food_from_x).max(4.0), w as f64 - 4.0);
             cy = rng.range(4.0, h as f64 - 4.0);
             let far = libm::hypot(cx - f64::from(nx), cy - f64::from(ny)) >= cfg.food.min_nest_distance;
             if far && !blocked(&world, cy as usize * w + cx as usize) {

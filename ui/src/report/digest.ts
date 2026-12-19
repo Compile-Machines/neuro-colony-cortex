@@ -3,7 +3,7 @@
  * these facts; every number in a report comes from here, never from the model.
  */
 import { JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
-import type { EngineInfo, LearningStats } from '../engine/engine';
+import { BRAIN_LAYOUT, type EngineInfo, type LearningStats } from '../engine/engine';
 
 export interface Snapshot {
   tick: number;
@@ -43,7 +43,8 @@ export interface Digest {
 }
 
 // ---- Brain layout (mirrors engine/src/brain.rs; checked against EngineInfo before use) ----
-const N_IN = 13, N_H = 12, HALF = 6, N_OUT = 6;
+const { nI: N_IN, nH: N_H, nO: N_OUT } = BRAIN_LAYOUT;
+const HALF = N_H / 2;
 const G_W_IN = 0;
 const G_W_REC = G_W_IN + HALF * N_IN;
 const G_B_H = G_W_REC + HALF * N_H;
@@ -52,9 +53,11 @@ const G_W_OUT = G_TAU + HALF;
 const G_B_OUT = G_W_OUT + N_OUT * HALF;
 const GENOME_LEN = G_B_OUT + N_OUT - 1 + 4;
 /** Mirror of each input for the right half: [index it swaps with, sign] (brain.rs MIRROR_IN). */
-const MIRROR_IN: [number, number][] = [[2, 1], [1, 1], [0, 1], [3, 1], [4, -1], ...Array.from({ length: 8 }, (_, i): [number, number] => [i + 5, 1])];
+const SIDE_SENSES = [4, 13]; // directions to one side: their sign flips
+const SWAPPED: Record<number, number> = { 0: 2, 2: 0, 20: 21, 21: 20 }; // left and right twins
+const MIRROR_IN = Array.from({ length: N_IN }, (_, i): [number, number] => [SWAPPED[i] ?? i, SIDE_SENSES.includes(i) ? -1 : 1]);
 const TURN = 0;
-const PHER_RIGHT = 2, NEST_SIDE = 4;
+const PHER_RIGHT = 2, NEST_SIDE = 4, HUNGER_SIDE = 13, OBSTACLE_LEFT = 20, OBSTACLE_RIGHT = 21;
 
 export function brainLayoutMatches(info: EngineInfo): boolean {
   return info.genomeLength === GENOME_LEN && info.inputNames.length === N_IN && info.outputNames.length === N_OUT && info.hiddenCount === N_H;
@@ -112,11 +115,13 @@ function namedPathways(p: Float32Array, info: EngineInfo): { key: string; value:
     // Turning is left minus right, so only side-to-side senses can steer.
     { key: 't-ph', value: p[TURN * N_IN + PHER_RIGHT], name: 'turning toward the stronger pheromone side', meaning: '' },
     { key: 't-nest', value: p[TURN * N_IN + NEST_SIDE], name: 'turning toward the nest', meaning: '' },
+    { key: 't-hunger', value: p[TURN * N_IN + HUNGER_SIDE], name: 'turning toward ' + (info.inputNames[HUNGER_SIDE] ?? 'hunger in the nest'), meaning: '' },
+    { key: 't-wall', value: -p[TURN * N_IN + OBSTACLE_RIGHT], name: 'turning away from an obstacle', meaning: '' },
   ];
   for (let o = 1; o < N_OUT; o++) {
     for (let k = 0; k < N_IN; k++) {
-      if (k === PHER_RIGHT || k === NEST_SIDE) continue; // mirror twins of left pheromone; side cancels out
-      const sense = k === 0 ? 'pheromone on either side' : info.inputNames[k];
+      if (k === PHER_RIGHT || k === OBSTACLE_RIGHT || SIDE_SENSES.includes(k)) continue; // mirror twins; sides cancel out
+      const sense = k === OBSTACLE_LEFT ? 'obstacle on either side' : k === 0 ? 'pheromone on either side' : info.inputNames[k];
       out.push({ key: `${o}-${k}`, value: p[o * N_IN + k], name: sense, meaning: info.outputNames[o] });
     }
   }

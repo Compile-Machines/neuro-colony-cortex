@@ -1,4 +1,4 @@
-import type { AntBrain, AntMind, ControllerKind, EngineInfo, LearningStats, UndergroundFrame, WorldConfig } from '../engine/engine';
+import type { AntBrain, ControllerKind, EngineInfo, LearningStats, UndergroundFrame, WorldConfig } from '../engine/engine';
 
 /** Speed in simulated ticks per real second; 'max' runs as fast as the CPU allows. */
 export type SimSpeed = number | 'max';
@@ -28,7 +28,6 @@ export type ToSimWorker =
   /** Learning during life (reinforcement learning). Stays set across new worlds. */
   | { type: 'learning'; on: boolean; rate: number }
   /** Each ant's own memory, goals and decisions. Stays set across new worlds. */
-  | { type: 'minds'; on: boolean }
   | { type: 'getGenome'; requestId: number }
   /** Underground nest workers (0 = off). Stays set across new worlds; a new world digs a new nest. */
   | { type: 'underground'; workers: number }
@@ -51,8 +50,6 @@ export interface LiveFrame {
   underground: UndergroundFrame | null;
   /** The watched ant's own brain (see watchAnt), or null. */
   antBrain: AntBrain | null;
-  /** The watched ant's memory and decision, or null. */
-  antMind: AntMind | null;
   running: boolean;
   /** World size in cells. */
   width: number;
@@ -69,7 +66,7 @@ export interface LiveFrame {
   antJob: Uint8Array;
   antCarry: Uint8Array;
   antAlive: Uint8Array;
-  /** Every ant's neurons, flat: count*13 inputs, count*12 hidden, count*6 outputs. */
+  /** Every ant's neurons, flat: BRAIN_LAYOUT nI inputs, nH hidden and nO outputs per ant. */
   antInputs: Float32Array;
   antHidden: Float32Array;
   antOutputs: Float32Array;
@@ -80,7 +77,7 @@ export interface LiveFrame {
   linkPairs: Uint32Array;
   linkData: Float32Array;
   /** What happened to each ant this tick (bit flags, see AntEvent). */
-  antEvents: Uint8Array;
+  antEvents: Uint16Array;
   learning: LearningStats;
   /** Engine stats by name (engine/src/sim.rs STAT_FIELDS). */
   stats: Record<string, number>;

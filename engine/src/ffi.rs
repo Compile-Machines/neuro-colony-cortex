@@ -173,7 +173,7 @@ pub mod field {
     pub const COLONY_POTENTIAL: u32 = 19;
     /// count u8: 1 if the colony neuron fired this tick
     pub const COLONY_FIRED: u32 = 20;
-    /// u8 per ant: this tick's events (see ants::event), what rewards are computed from.
+    /// u16 per ant: this tick's events (see ants::event), what rewards are computed from.
     pub const ANT_EVENTS: u32 = 21;
 }
 
@@ -208,7 +208,7 @@ pub unsafe extern "C" fn sim_field_ptr(h: *mut Simulation, id: u32) -> *const u8
         field::ANT_OUTPUTS => a.outputs.as_ptr().cast(),
         field::COLONY_POTENTIAL => s.colony.potential.as_ptr().cast(),
         field::COLONY_FIRED => s.colony.fired.as_ptr(),
-        field::ANT_EVENTS => a.events.as_ptr(),
+        field::ANT_EVENTS => a.events.as_ptr().cast(),
         _ => core::ptr::null(),
     }
 }

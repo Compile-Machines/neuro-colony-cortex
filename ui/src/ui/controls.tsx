@@ -10,16 +10,90 @@ export const btnPrimary = `${base} bg-accent text-on-accent hover:bg-accent-stro
 /** Text-only action (inline). */
 export const btnLink = 'text-[13px] text-accent underline-offset-2 hover:underline';
 
-/** A section of a side column: sections are separated by hairlines, not boxed. */
-export function Panel({ title, children, aside, className = '' }: { title: string; children: ReactNode; aside?: ReactNode; className?: string }) {
+const FOLDED_KEY = 'folded';
+function readFolded(): Record<string, boolean> {
+  try {
+    return (JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '{}') as Record<string, boolean> | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Whether a named part of the page is folded away, remembered between visits. */
+export function useFolded(name: string): [boolean, (folded: boolean) => void] {
+  const [folded, setFolded] = useState(() => readFolded()[name] === true);
+  const set = (v: boolean) => {
+    setFolded(v);
+    localStorage.setItem(FOLDED_KEY, JSON.stringify({ ...readFolded(), [name]: v }));
+  };
+  return [folded, set];
+}
+
+const TURN = { right: '', down: 'rotate-90', left: 'rotate-180', up: '-rotate-90' };
+export function FoldArrow({ to }: { to: keyof typeof TURN }) {
   return (
-    <section className={`border-t border-line px-4 py-4 first:border-t-0 ${className}`}>
-      <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h2 className="text-[13px] font-semibold text-ink">{title}</h2>
+    <svg viewBox="0 0 12 12" className={`size-3 shrink-0 ${TURN[to]}`} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4.5 2.5 8 6l-3.5 3.5" />
+    </svg>
+  );
+}
+
+/**
+ * A section of a side column: sections are separated by hairlines, not boxed. Click the title to
+ * fold it. Pass `open` and `onOpen` when the caller keeps that state; `closedNote` shows while folded.
+ */
+export function Panel({ title, children, aside, className = '', open, onOpen, closedNote }: {
+  title: string;
+  children: ReactNode;
+  aside?: ReactNode;
+  className?: string;
+  open?: boolean;
+  onOpen?: (open: boolean) => void;
+  closedNote?: ReactNode;
+}) {
+  const [folded, setFolded] = useFolded(title);
+  const shown = open ?? !folded;
+  const toggle = () => (onOpen ? onOpen(!shown) : setFolded(shown));
+  return (
+    <section className={`border-t border-line px-4 first:border-t-0 ${shown ? 'pb-4' : 'pb-1'} ${className}`}>
+      <div className={`flex items-center justify-between gap-2 pt-1 ${shown ? 'pb-1' : ''}`}>
+        <h2 className="min-w-0 flex-1 text-[13px] font-semibold text-ink">
+          <button className="-ml-1 flex w-full items-center gap-1.5 rounded-md px-1 py-2 text-left hover:text-accent" aria-expanded={shown} onClick={toggle}>
+            <FoldArrow to={shown ? 'down' : 'right'} />
+            {title}
+          </button>
+        </h2>
         {aside}
       </div>
-      {children}
+      {shown ? children : closedNote && <div className="pb-3">{closedNote}</div>}
     </section>
+  );
+}
+
+/** A side column that folds to a narrow strip, giving its space to the views. */
+export function SidePanel({ label, side, folded, onFold, children }: {
+  label: string;
+  side: 'left' | 'right';
+  folded: boolean;
+  onFold: (folded: boolean) => void;
+  children: ReactNode;
+}) {
+  const outward = side;
+  const inward = side === 'left' ? 'right' : 'left';
+  return (
+    <aside aria-label={label} className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-line bg-surface">
+      {/* One button in both states, so keyboard focus stays on it. */}
+      <button
+        className={`flex items-center gap-2 text-xs text-muted hover:bg-raised hover:text-ink ${folded ? 'h-full flex-col py-3' : 'shrink-0 justify-between border-b border-line px-4 py-2'}`}
+        aria-expanded={!folded}
+        title={folded ? `Open ${label.toLowerCase()}` : `Fold ${label.toLowerCase()} away`}
+        onClick={() => onFold(!folded)}
+      >
+        <span className={folded ? 'order-2 [writing-mode:vertical-rl]' : ''}>{label}</span>
+        <FoldArrow to={folded ? inward : outward} />
+      </button>
+      {!folded && <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>}
+    </aside>
   );
 }
 

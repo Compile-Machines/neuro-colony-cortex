@@ -342,8 +342,8 @@ export class Terrain {
   }
 }
 
-const WATER_SHALLOW = new THREE.Color(0x5fb7b0);
-const WATER_DEEP = new THREE.Color(0x1d4f7a);
+const WATER_SHALLOW = new THREE.Color(0x7dbdb0);
+const WATER_DEEP = new THREE.Color(0x1f5560);
 
 export class Water {
   readonly mesh: THREE.Mesh;
@@ -381,7 +381,7 @@ export class Water {
     for (let r = 0; r < this.rows; r++)
       for (let c = 0; c < this.cols; c++) this.groundAt[r * this.cols + c] = smoothHeight(ground, W, H, (W * c) / (this.cols - 1), (H * r) / (this.rows - 1));
 
-    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.08, metalness: 0.1, transparent: true });
+    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.18, metalness: 0.0, transparent: true });
     m.onBeforeCompile = (sh) => {
       sh.uniforms.uTime = this.time;
       sh.uniforms.uShallow = { value: WATER_SHALLOW };
@@ -401,9 +401,14 @@ uniform float uTime;
 uniform vec3 uShallow;
 uniform vec3 uDeep;
 uniform vec3 uSky;
-float wRipple;
+vec2 wGrad;
 float wFoam;
-${NOISE_GLSL}`,
+float wDetail;
+${NOISE_GLSL}
+// Gentle wave height: two broad layers drifting with the flow (and a slow sway when still).
+float waveH(vec2 p, vec2 drift, float fine) {
+  return vNoise(p * 0.9 - drift) * 0.6 + vNoise(p * 2.1 - drift * 1.6 + vec2(uTime * 0.25, -uTime * 0.18) + 7.0) * 0.4 * fine;
+}`,
         )
         .replace(
           '#include <color_fragment>',
@@ -411,33 +416,54 @@ ${NOISE_GLSL}`,
 {
   if (vDepth <= 0.0) discard;
   vec2 p = vWPos.xz;
-  vec2 drift = vFlow * uTime * 1.6;
+  vec2 drift = vFlow * uTime * 1.2 + vec2(uTime * 0.05, uTime * 0.03);
+  // World units per pixel: ripples smaller than a few pixels are faded out, or they would
+  // shimmer as static (each pixel catching its own glint).
   float fw = length(fwidth(p));
-  wRipple = vNoise(p * 1.7 - drift) * 0.55 * aaFade(1.7, fw) + vNoise(p * 4.1 - drift * 1.7 + 7.0) * 0.3 * aaFade(4.1, fw)
-          + vNoise(p * 9.0 + vec2(uTime * 0.6, -uTime * 0.4)) * 0.15 * aaFade(9.0, fw);
+  float fine = 1.0 - smoothstep(0.04, 0.16, 2.1 * fw);
+  wDetail = 1.0 - smoothstep(0.05, 0.3, 0.9 * fw);
+  // Slope of the waves by central differences in world space: smooth at every pixel.
+  float e = 0.12;
+  wGrad = vec2(waveH(p + vec2(e, 0.0), drift, fine) - waveH(p - vec2(e, 0.0), drift, fine),
+               waveH(p + vec2(0.0, e), drift, fine) - waveH(p - vec2(0.0, e), drift, fine)) / (2.0 * e);
+  wGrad *= wDetail;
   float d = clamp(vDepth / 0.9, 0.0, 1.0);
   vec3 c = mix(uShallow, uDeep, smoothstep(0.0, 1.0, d));
-  // Foam along the shore and where it flows fast.
-  wFoam = (1.0 - smoothstep(0.0, 0.07, vDepth)) * smoothstep(0.35, 0.75, vNoise(p * 6.0 - drift * 2.0));
-  wFoam += smoothstep(0.85, 1.0, length(vFlow)) * smoothstep(0.8, 0.95, vNoise(p * 5.0 - drift * 2.5)) * 0.35;
-  c = mix(c, vec3(0.93, 0.96, 0.97), clamp(wFoam, 0.0, 1.0) * 0.8);
+  // Foam only in a thin band at the shore, broken up, and faded where it would be sub-pixel.
+  float shore = 1.0 - smoothstep(0.0, 0.05, vDepth);
+  wFoam = shore * smoothstep(0.45, 0.8, vNoise(p * 3.0 - drift * 1.5)) * (1.0 - smoothstep(0.05, 0.25, 3.0 * fw));
+  c = mix(c, vec3(0.9, 0.93, 0.92), clamp(wFoam, 0.0, 1.0) * 0.7);
   diffuseColor.rgb = c;
-  diffuseColor.a = mix(0.35, 0.86, smoothstep(0.0, 0.5, vDepth)) + wFoam * 0.3;
+  // Shallow water is clear (the bed shows), deep water is not.
+  diffuseColor.a = mix(0.28, 0.82, smoothstep(0.0, 0.6, vDepth)) + wFoam * 0.25;
 }`,
         )
-        .replace('#include <normal_pars_fragment>', `#include <normal_pars_fragment>\n${BUMP_GLSL}`)
-        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = bumpNormal(normal, wRipple, 0.35);')
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+// Where the ripples are faded out, a little roughness stands in for them, so distant water
+// does not turn into a mirror of single bright pixels.
+roughnessFactor = mix(0.38, 0.14, wDetail);`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+{
+  vec3 tilt = (viewMatrix * vec4(-wGrad.x * 0.22, 0.0, -wGrad.y * 0.22, 0.0)).xyz;
+  normal = normalize(normal + tilt);
+}`,
+        )
         .replace(
           '#include <opaque_fragment>',
           `{
   vec3 vdir = normalize(vViewPosition);
-  float fres = pow(1.0 - clamp(dot(normal, vdir), 0.0, 1.0), 4.0);
-  outgoingLight = mix(outgoingLight, uSky, fres * 0.55 * (1.0 - wFoam));
+  float fres = pow(1.0 - clamp(dot(normal, vdir), 0.0, 1.0), 5.0);
+  outgoingLight = mix(outgoingLight, uSky, fres * 0.45 * (1.0 - wFoam));
 }
 #include <opaque_fragment>`,
         );
     };
-    m.customProgramCacheKey = () => 'water-v3';
+    m.customProgramCacheKey = () => 'water-v4';
     this.mesh = new THREE.Mesh(g, m);
     this.mesh.receiveShadow = true;
     this.mesh.renderOrder = 2;

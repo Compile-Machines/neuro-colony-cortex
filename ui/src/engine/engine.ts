@@ -11,12 +11,14 @@ export interface WorldConfig {
   height: number;
   terrain: { roughness: number; slope: number };
   nest: { x: number; y: number; radius: number };
-  food: { clusters: number; perCluster: number; spread: number; minNestDistance: number; regrowPerMinute?: number };
+  food: { clusters: number; perCluster: number; spread: number; minNestDistance: number; regrowPerMinute?: number; moves?: boolean };
   twigs: number;
   pebbles: number;
   walls: number;
   stream: { enabled: boolean; x: number; width: number; depth: number; flow: number; meander: number };
   pond: { enabled: boolean; x: number; y: number; radius: number };
+  /** A wall or deep water right across the map, with gaps; all the food lies behind it. */
+  barrier?: { kind: 'none' | 'wall' | 'water'; x: number; thickness: number; gaps: number; gapWidth: number };
 }
 
 export interface SimSetup {
@@ -45,6 +47,7 @@ export interface Rewards {
   blocked: number;
   inWater: number;
   foodDropped: number;
+  fedNestmate: number;
 }
 
 export interface RlParams {
@@ -108,6 +111,8 @@ export interface EvolveConfig {
   learnInLife: boolean;
   lamarckian: boolean;
   rl?: Partial<RlParams>;
+  /** Room in the nest (0 or omitted: closed). Open, colonies are also scored by the young they raise. */
+  nestRoom?: number;
 }
 
 export interface EvalResult {
@@ -116,6 +121,9 @@ export interface EvalResult {
   foodPickedUp: number;
   materialPickedUp: number;
   blockedMoves: number;
+  mealsEaten: number;
+  workersBorn: number;
+  workersStarved: number;
   learned?: number[];
 }
 
@@ -144,7 +152,7 @@ export interface EngineInfo {
 /** Bit flags in the AntEvents field (engine/src/ants.rs event). */
 export const AntEvent = {
   FoodPicked: 1, FoodDelivered: 2, MaterialPicked: 4, MaterialDropped: 8, MaterialPushed: 16,
-  Blocked: 32, InWater: 64, FoodDropped: 128,
+  Blocked: 32, InWater: 64, FoodDropped: 128, FedNestmate: 256, Ate: 512,
 } as const;
 
 /** Mirrors `ffi::field` in Rust. */
@@ -162,36 +170,19 @@ const FLOAT_FIELDS = new Set<number>([
   Field.Water, Field.Pheromone, Field.Scent, Field.Elevation, Field.AntX, Field.AntY, Field.AntHeading,
   Field.AntInputs, Field.AntHidden, Field.AntOutputs, Field.ColonyPotential,
 ]);
-/** Values per ant for per-ant fields (grid fields are width*height). */
-const PER_ANT: Record<number, number> = {
-  [Field.AntX]: 1, [Field.AntY]: 1, [Field.AntHeading]: 1, [Field.AntCarrying]: 1, [Field.AntJob]: 1,
-  [Field.AntAlive]: 1, [Field.AntInputs]: 13, [Field.AntHidden]: 12, [Field.AntOutputs]: 6,
-  [Field.ColonyPotential]: 1, [Field.ColonyFired]: 1, [Field.AntEvents]: 1,
-};
-
-/** Where each part of an ant's weights sits (engine/src/brain.rs expanded layout; 13 senses, 12 memory, 6 actions). */
+/** Where each part of an ant's weights sits (engine/src/brain.rs expanded layout; 22 senses, 20 memory, 7 actions). */
 export const BRAIN_LAYOUT = (() => {
-  const nI = 13, nH = 12, nO = 6;
+  const nI = 22, nH = 20, nO = 7;
   const wIn = 0, wRec = wIn + nH * nI, bH = wRec + nH * nH, tau = bH + nH, wOut = tau + nH, bOut = wOut + nO * nH;
   return { nI, nH, nO, wIn, wRec, bH, tau, wOut, bOut, length: bOut + nO };
 })();
 
-/** One ant's memory and current decision (engine/src/mind.rs). Arrays are indexed by goal. */
-export interface AntMind {
-  ant: number;
-  goal: number;
-  /** Food memory (none, doubtful, reliable) * 4 + on a trail * 2 + just had trouble. */
-  situation: number;
-  value: number[];
-  tried: number[];
-  possible: boolean[];
-  places: { x: number; y: number; trust: number; toldBy: number | null }[];
-  /** Outcome minus expectation at its last finished decision. */
-  surprise: number;
-  decisions: number;
-}
-
-export const GOAL_NAMES = ['follow instinct', 'go to remembered food', 'explore new ground', 'back away from trouble'];
+/** Values per ant for per-ant fields (grid fields are width*height). */
+const PER_ANT: Record<number, number> = {
+  [Field.AntX]: 1, [Field.AntY]: 1, [Field.AntHeading]: 1, [Field.AntCarrying]: 1, [Field.AntJob]: 1,
+  [Field.AntAlive]: 1, [Field.AntInputs]: BRAIN_LAYOUT.nI, [Field.AntHidden]: BRAIN_LAYOUT.nH, [Field.AntOutputs]: BRAIN_LAYOUT.nO,
+  [Field.ColonyPotential]: 1, [Field.ColonyFired]: 1, [Field.AntEvents]: 1,
+};
 
 export interface AntBrain {
   ant: number;
@@ -208,19 +199,22 @@ export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntPos: 4, A
 /** Soil value of rock (cannot be dug). */
 export const UG_ROCK = 255;
 /** Underground log event kinds (engine/src/underground.rs log). */
-export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5, EggLaid: 6, Hatched: 7 } as const;
+export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5, EggLaid: 6, Hatched: 7, FedQueen: 8, FedLarva: 9, TookFood: 10, LeftFood: 11, Starved: 12, DiedOld: 13 } as const;
 
 /** The queen in the founding chamber (engine/src/queen.rs). */
 export interface QueenReport {
   /** x, depth, z in underground cells. */
   pos: [number, number, number];
   heading: number;
-  stats: { eggsLaid: number; workersBorn: number; foodUsed: number; reserve: number; foodStore: number; eggs: number; larvae: number; pupae: number };
+  stats: { eggsLaid: number; workersBorn: number; foodUsed: number; reserve: number; foodStore: number; eggs: number; larvae: number; pupae: number;
+    queenMeals: number; queenHolds: number; queenHungry: boolean; larvaMeals: number; larvaeHungry: number; larvaeStarved: number };
   /** Flat: x, depth, z, stage (0 egg, 1 larva, 2 pupa) per brood item. */
   brood: number[];
   stageNames: string[];
-  /** Ticks between eggs, food per egg, and the egg / larva / pupa stage lengths in ticks. */
-  rules: { layEvery: number; eggCost: number; stages: number[] };
+  /** The queen and larvae live only on food that ants put down beside them. */
+  needsCare: boolean;
+  /** Ticks between eggs, food per egg, meals per larva, and the egg / larva / pupa stage lengths in ticks. */
+  rules: { layEvery: number; eggCost: number; stages: number[]; larvaMeals: number };
 }
 
 export interface UndergroundReport {
@@ -234,8 +228,14 @@ export interface UndergroundReport {
   version: number;
   /** Most ants underground at once. */
   capacity: number;
-  /** Colony size (all ants, above and below ground). */
+  /** Ant places in use, the dead included (array length). */
   colony: number;
+  /** Ants alive, above and below ground. */
+  living: number;
+  /** Deaths and meals of the workers; null when they neither hunger nor age (engine/src/life.rs). */
+  life: { diedHungry: number; diedOld: number; meals: number; mealsBelow: number } | null;
+  /** Workers with less than a quarter of their energy left. */
+  hungryWorkers: number;
   stats: {
     pelletsDug: number;
     pelletsCarriedUp: number;
@@ -254,6 +254,8 @@ export interface UndergroundReport {
   /** Events since the previous report: tick, ant (colony id), kind (UgEvent), cell x / depth / z. */
   events: { tick: number; ant: number; kind: number; x: number; y: number; z: number }[];
   hash: number;
+  /** Food lying in the tunnels, flat: x, depth, z (cell) per piece. */
+  food: number[];
   /** The queen, while the nest is open. */
   queen: QueenReport | null;
 }
@@ -337,8 +339,7 @@ interface Exports {
   sim_controller_name(h: number): void;
   sim_set_learning(h: number, on: number, rate: number, ptr: number, len: number): number;
   sim_learning_stats(h: number): number;
-  sim_set_minds(h: number, on: number, seed: number): number;
-  sim_ant_mind(h: number, ant: number): number;
+  sim_set_care(h: number, on: number): void;
   sim_genome(h: number): number;
   pretrain_new(ptr: number, len: number): number;
   pretrain_step(h: number): number;
@@ -588,13 +589,14 @@ export class Sim {
     return { ant, weights, drift: st[0], reward: st[1] };
   }
 
-  /** Each ant's own memory, goals and decisions on/off. False if the ants have no neural brain. */
-  setMinds(on: boolean, seed: number): boolean {
-    return this.x.sim_set_minds(this.h, on ? 1 : 0, seed >>> 0) === 1;
+  /** Whether the queen and larvae live only on food that ants bring them. */
+  setCare(on: boolean): void {
+    this.x.sim_set_care(this.h, on ? 1 : 0);
   }
 
-  antMind(ant: number): AntMind | null {
-    return this.x.sim_ant_mind(this.h, ant) ? JSON.parse(this.readOut()) : null;
+  /** What happened to each ant this tick (AntEvent flags), copied. */
+  antEvents(): Uint16Array {
+    return new Uint16Array(this.x.memory.buffer, this.x.sim_field_ptr(this.h, Field.AntEvents), this.antCount).slice();
   }
 
   /** Switch the underground nest on with this many workers (a fresh nest), or off with 0. */
@@ -644,8 +646,8 @@ export class Sim {
       antPos: new Float32Array(k * 3),
       antHead: new Float32Array(k * 3),
       antUp: new Float32Array(k * 3),
-      // 1 while holding a soil pellet.
-      antCarry: Uint8Array.from(ids, (a) => (carry[a] === Carry.Soil ? 1 : 0)),
+      // 1 while holding a soil pellet, 2 while holding food.
+      antCarry: Uint8Array.from(ids, (a) => (carry[a] === Carry.Soil ? 1 : carry[a] === Carry.Food ? 2 : 0)),
       antActivity: Uint8Array.from(ids, (a) => act[a]),
     };
     ids.forEach((a, i) => {

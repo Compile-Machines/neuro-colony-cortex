@@ -14,7 +14,7 @@ fn bptt_gradient_matches_finite_differences() {
     let y: Vec<f32> = (0..t * N_OUTPUTS)
         .map(|i| if i % N_OUTPUTS == 0 { rng.next_f32() * 1.8 - 0.9 } else if rng.chance(0.3) { 1.0 } else { 0.0 })
         .collect();
-    let pw = [1.0, 1.0, 2.0, 3.0, 3.0, 1.0];
+    let pw = [1.0, 1.0, 2.0, 3.0, 3.0, 1.0, 1.0];
     let loss = |g: &[f32]| -> f64 {
         let b = Brain::from_genome(g.to_vec()).unwrap();
         f64::from(bptt_window(b.weights(), &x, &y, t, 3, &pw, None).0)
@@ -28,7 +28,8 @@ fn bptt_gradient_matches_finite_differences() {
     let mut checked = 0;
     let mut worst = 0.0f64;
     for i in (0..cortex_engine::brain::COLONY).step_by(3) {
-        let eps = 1e-2f32;
+        // Large enough that rounding in 32-bit numbers does not drown small gradients.
+        let eps = 3e-2f32;
         let mut p = base.clone();
         p[i] += eps;
         let mut m = base.clone();

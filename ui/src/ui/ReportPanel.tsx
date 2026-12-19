@@ -41,7 +41,7 @@ function ReportBody({ rep }: { rep: Report }) {
 
 /**
  * Plain-language reports from the local AI, each with the measured facts it was given.
- * Collapsed by default. When open, the latest report sits in a fixed-height box so streaming
+ * Folded by default. When open, the latest report sits in a fixed-height box so streaming
  * text never pushes the panels below (their buttons stay where the pointer is).
  */
 export function ReportPanel({ r }: { r: Reporter }) {
@@ -55,73 +55,67 @@ export function ReportPanel({ r }: { r: Reporter }) {
     <Panel
       title="Colony reports"
       aside={
-        <span className="flex items-baseline gap-3">
-          <span className={`text-xs ${ai.state === 'ok' ? 'text-good' : 'text-muted'}`}>
-            {ai.state === 'checking' ? 'Looking for local AI' : ai.state === 'ok' ? 'Local AI ready' : 'Local AI offline'}
-          </span>
-          <button className={btnLink} aria-expanded={r.open} onClick={() => r.setOpen(!r.open)}>
-            {r.open ? 'Hide' : 'Show'}
-          </button>
+        <span className={`text-xs ${ai.state === 'ok' ? 'text-good' : 'text-muted'}`}>
+          {ai.state === 'checking' ? 'Looking for local AI' : ai.state === 'ok' ? 'Local AI ready' : 'Local AI offline'}
         </span>
       }
-    >
-      {!r.open ? (
+      open={r.open}
+      onOpen={r.setOpen}
+      closedNote={
         <p className="text-xs text-muted">
-          Hidden. Automatic reports are paused while hidden.
+          Automatic reports are paused while this is folded.
           {latest && ` Last report: ${simTime(latest.fromTick)} to ${simTime(latest.toTick)} simulated.`}
         </p>
-      ) : (
-        <>
-          {ai.state === 'offline' && (
-            <div className="mb-3 rounded-md border border-line bg-sunken px-3 py-2 text-xs text-muted">
-              <p>{ai.error} Start it with <code className="font-mono text-ink">ollama serve</code>, then retry.</p>
-              <p className="mt-1">Reports still list the measured facts without it.</p>
-              <button className={`${btnLink} mt-1 text-xs`} onClick={() => void r.checkAi()}>Retry</button>
-            </div>
-          )}
-          <div className="space-y-3">
-            {ai.state === 'ok' && ai.models.length > 1 && (
-              <div className="space-y-1.5">
-                <FieldLabel>Model</FieldLabel>
-                <Listbox label="Model" value={r.model} onChange={r.setModel} options={ai.models.map((m) => ({ value: m.name, label: `${m.name} (${(m.size / 1e9).toFixed(1)} GB)` }))} />
-              </div>
-            )}
-            <Toggle label="Report automatically" checked={r.auto} onChange={r.setAuto} hint="While the colony runs, counted in simulated time" />
-            {r.auto && <Segmented label="Report every" value={String(r.every)} onChange={(v) => r.setEvery(Number(v))} options={EVERY} />}
-            <div className="flex gap-1.5">
-              <button className={`${btnPrimary} flex-1`} disabled={r.busy} onClick={async () => setNote(await r.report())}>
-                {r.busy ? 'Writing report' : 'Report now'}
-              </button>
-              {r.busy && <button className={btn} onClick={r.stop}>Stop</button>}
-              {!r.busy && r.reports.length > 0 && <button className={btn} onClick={r.clear}>Clear</button>}
-            </div>
-            {note && <p className="text-xs text-muted" role="status">{note}</p>}
+      }
+    >
+      {ai.state === 'offline' && (
+        <div className="mb-3 rounded-md border border-line bg-sunken px-3 py-2 text-xs text-muted">
+          <p>{ai.error} Start it with <code className="font-mono text-ink">ollama serve</code>, then retry.</p>
+          <p className="mt-1">Reports still list the measured facts without it.</p>
+          <button className={`${btnLink} mt-1 text-xs`} onClick={() => void r.checkAi()}>Retry</button>
+        </div>
+      )}
+      <div className="space-y-3">
+        {ai.state === 'ok' && ai.models.length > 1 && (
+          <div className="space-y-1.5">
+            <FieldLabel>Model</FieldLabel>
+            <Listbox label="Model" value={r.model} onChange={r.setModel} options={ai.models.map((m) => ({ value: m.name, label: `${m.name} (${(m.size / 1e9).toFixed(1)} GB)` }))} />
           </div>
+        )}
+        <Toggle label="Report automatically" checked={r.auto} onChange={r.setAuto} hint="While the colony runs, counted in simulated time" />
+        {r.auto && <Segmented label="Report every" value={String(r.every)} onChange={(v) => r.setEvery(Number(v))} options={EVERY} />}
+        <div className="flex gap-1.5">
+          <button className={`${btnPrimary} flex-1`} disabled={r.busy} onClick={async () => setNote(await r.report())}>
+            {r.busy ? 'Writing report' : 'Report now'}
+          </button>
+          {r.busy && <button className={btn} onClick={r.stop}>Stop</button>}
+          {!r.busy && r.reports.length > 0 && <button className={btn} onClick={r.clear}>Clear</button>}
+        </div>
+        {note && <p className="text-xs text-muted" role="status">{note}</p>}
+      </div>
 
-          {/* Fixed height: a report being written scrolls inside, the page does not move. */}
-          <div className="mt-3 h-48 overflow-y-auto rounded-md border border-line bg-sunken px-3 py-2" aria-live="polite">
-            {latest ? (
-              <ReportBody rep={latest} />
-            ) : (
-              <p className="text-xs text-muted">
-                No reports yet. Each report covers the simulated time since the last one: what the ants did, what changed and, with
-                learning during life on, what the shared brain is learning.
-              </p>
-            )}
+      {/* Fixed height: a report being written scrolls inside, the page does not move. */}
+      <div className="mt-3 h-48 overflow-y-auto rounded-md border border-line bg-sunken px-3 py-2" aria-live="polite">
+        {latest ? (
+          <ReportBody rep={latest} />
+        ) : (
+          <p className="text-xs text-muted">
+            No reports yet. Each report covers the simulated time since the last one: what the ants did, what changed and, with
+            learning during life on, what the shared brain is learning.
+          </p>
+        )}
+      </div>
+      {earlier.length > 0 && (
+        <details className="mt-2 text-xs">
+          <summary className="cursor-pointer text-muted">Earlier reports ({earlier.length})</summary>
+          <div className="mt-2 max-h-80 space-y-3 overflow-y-auto pr-1">
+            {earlier.map((rep) => (
+              <article key={rep.id} className="border-t border-line pt-3 first:border-t-0 first:pt-0">
+                <ReportBody rep={rep} />
+              </article>
+            ))}
           </div>
-          {earlier.length > 0 && (
-            <details className="mt-2 text-xs">
-              <summary className="cursor-pointer text-muted">Earlier reports ({earlier.length})</summary>
-              <div className="mt-2 max-h-80 space-y-3 overflow-y-auto pr-1">
-                {earlier.map((rep) => (
-                  <article key={rep.id} className="border-t border-line pt-3 first:border-t-0 first:pt-0">
-                    <ReportBody rep={rep} />
-                  </article>
-                ))}
-              </div>
-            </details>
-          )}
-        </>
+        </details>
       )}
     </Panel>
   );
