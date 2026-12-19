@@ -7,6 +7,7 @@ import { AntEvent } from '../engine/engine';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
 import { Nest3D } from './Nest3D';
 import { createAntGeometry, createAntMaterial } from './antModel';
+import { SoilMound } from './soilMound';
 
 /** Vertical exaggeration: engine height units -> scene units (1 cell = 1 unit). */
 const HS = 3;
@@ -103,7 +104,11 @@ export class World3D {
   private food: THREE.InstancedMesh | null = null;
   private twigs: THREE.InstancedMesh | null = null;
   private pebbles: THREE.InstancedMesh | null = null;
-  private soilHeaps: THREE.InstancedMesh | null = null;
+  /** Soil brought up: one smooth earth surface over the ground (see soilMound.ts). */
+  private mound = new SoilMound();
+  private soilGrid = new Uint8Array(0);
+  /** Nest entrance (grid cells), kept open in the mound. */
+  private hole: { x: number; y: number; r: number } | null = null;
 
   private ants: THREE.InstancedMesh;
   private gaitAttr: THREE.InstancedBufferAttribute;
@@ -316,6 +321,7 @@ export class World3D {
     }
 
     // Nest entrance: a dark mound ring at the nest centre.
+    this.hole = null;
     let nx = 0, ny = 0, nc = 0;
     for (let i = 0; i < n; i++) if (s.nest[i]) { nx += i % W; ny += Math.floor(i / W); nc++; }
     if (nc) {
@@ -329,6 +335,7 @@ export class World3D {
       hole.rotation.x = -Math.PI / 2;
       hole.position.set(nx, this.heightAt(nx, ny) + 0.05, ny);
       this.staticGroup.add(ring, hole);
+      this.hole = { x: nx, y: ny, r: 1.1 };
       this.nest3d.place(nx, ny, W, (x, y) => this.heightAt(x, y));
     }
 
@@ -340,9 +347,8 @@ export class World3D {
     const pebGeo = new THREE.DodecahedronGeometry(0.3, 0);
     pebGeo.scale(1, 0.7, 1);
     this.pebbles = this.instanced(pebGeo, new THREE.MeshStandardMaterial({ color: 0xa9adb5, roughness: 0.75, flatShading: true }), n * 3);
-    // Soil piles: one low heap per cell, taller with each pellet put down there.
-    const heapGeo = new THREE.SphereGeometry(0.62, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
-    this.soilHeaps = this.instanced(heapGeo, new THREE.MeshStandardMaterial({ color: 0x8c6646, roughness: 1, flatShading: true }), n);
+    this.soilGrid = new Uint8Array(n);
+    if (!this.mound.mesh.parent) this.scene.add(this.mound.mesh);
 
     this.buildScenery(W, H);
 
@@ -416,7 +422,7 @@ export class World3D {
   }
 
   private clearStatic(): void {
-    for (const m of [this.food, this.twigs, this.pebbles, this.soilHeaps]) {
+    for (const m of [this.food, this.twigs, this.pebbles]) {
       if (m) { this.scene.remove(m); m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
     }
     this.staticGroup.traverse((o) => {
@@ -437,7 +443,7 @@ export class World3D {
   }
 
   draw(f: LiveFrame, layers: Layers): void {
-    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles || !this.soilHeaps) return;
+    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles) return;
     this.nest3d.update(f.underground);
     const W = this.width, n = W * this.height;
 
@@ -479,8 +485,10 @@ export class World3D {
     }
 
     // Food and building material.
-    let nf = 0, nt = 0, np = 0, ns = 0;
+    let nf = 0, nt = 0, np = 0;
     const t = this.tmp;
+    const soil = this.soilGrid;
+    soil.fill(0);
     for (let i = 0; i < n; i++) {
       const fc = f.food[i], mc = f.materialCount[i];
       if (!fc && !mc) continue;
@@ -494,11 +502,7 @@ export class World3D {
         this.food.setMatrixAt(nf++, t.matrix);
       }
       if (mc && f.materialType[i] === Material.Soil) {
-        t.position.set(x, g - 0.02, z);
-        t.rotation.set(0, hash01(i, 6) * Math.PI, 0);
-        t.scale.set(0.85 + mc * 0.04, 0.18 + mc * 0.16, 0.85 + mc * 0.04);
-        t.updateMatrix();
-        this.soilHeaps.setMatrixAt(ns++, t.matrix);
+        soil[i] = mc;
         continue;
       }
       for (let k = 0; k < mc; k++) {
@@ -516,10 +520,11 @@ export class World3D {
         }
       }
     }
-    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np], [this.soilHeaps, ns]] as const) {
+    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np]] as const) {
       m.count = c;
       m.instanceMatrix.needsUpdate = true;
     }
+    this.mound.update(soil, W, this.height, (x, y) => this.heightAt(x, y), this.hole);
 
     // Ant targets for interpolation.
     const now = performance.now();
@@ -829,6 +834,7 @@ export class World3D {
 
   dispose(): void {
     this.nest3d.dispose();
+    this.mound.dispose();
     this.canvas.removeEventListener('pointerdown', this.onDown);
     this.canvas.removeEventListener('pointermove', this.onMove);
     this.canvas.removeEventListener('pointerup', this.onUp);
