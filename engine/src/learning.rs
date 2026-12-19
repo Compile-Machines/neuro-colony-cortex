@@ -152,6 +152,19 @@ pub struct OnlineLearner {
 }
 
 impl OnlineLearner {
+    /// Room for `n` ants (new workers are born during a run). Their anchor genes are added on
+    /// their first update, like everyone's.
+    pub fn ensure(&mut self, n: usize) {
+        if self.baseline.len() >= n {
+            return;
+        }
+        self.elig.resize(n * LEARNABLE, 0.0);
+        self.baseline.resize(n, 0.0);
+        self.ant_reward.resize(n, 0.0);
+        self.ant_total.resize(n, 0.0);
+        self.success.resize(n, 0.0);
+    }
+
     pub fn new(ant_count: usize, rewards: Rewards, params: RlParams) -> Self {
         Self {
             params,

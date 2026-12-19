@@ -298,6 +298,9 @@ impl NeuralController {
             let a = self.ant_brains.len();
             self.ant_brains.push(individual(&self.brain, a));
         }
+        if let Some(l) = &mut self.learner {
+            l.ensure(n);
+        }
     }
 
     /// The ant whose own experience earned it the most reward (with learning), else ant 0.

@@ -415,7 +415,29 @@ pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
         "activityNames": crate::underground::activity::NAMES,
         "events": events,
         "hash": u.hash(),
+        "queen": s.queen.as_ref().map(|q| serde_json::json!({
+            "pos": q.pos,
+            "heading": q.heading,
+            "stats": q.stats,
+            // Flat: x, depth, z, stage (0 egg, 1 larva, 2 pupa) per brood item.
+            "brood": q.brood.iter().flat_map(|b| [b.pos[0], b.pos[1], b.pos[2], f32::from(b.stage(s.tick))]).collect::<Vec<f32>>(),
+            "stageNames": crate::queen::STAGE_NAMES,
+            "rules": {
+                "layEvery": crate::queen::LAY_EVERY,
+                "eggCost": crate::queen::EGG_COST,
+                "stages": crate::queen::STAGES,
+            },
+        })),
     });
     set_out(j.to_string());
     1
+}
+
+/// The nest's soil version (bumped when soil or loose pellets change), or -1 without a nest.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ug_version(h: *mut Simulation) -> i32 {
+    unsafe { &*h }.underground.as_ref().map_or(-1, |u| u.version as i32)
 }

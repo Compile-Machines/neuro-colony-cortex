@@ -74,6 +74,10 @@ pub mod log {
     pub const WENT_DOWN: u8 = 4;
     /// Climbed out empty-handed.
     pub const CAME_UP: u8 = 5;
+    /// The queen laid an egg (ant = the colony size then; position = the egg).
+    pub const EGG_LAID: u8 = 6;
+    /// A new worker hatched (ant = its index).
+    pub const HATCHED: u8 = 7;
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -251,6 +255,27 @@ impl Underground {
     /// Top of the shaft (x, depth, z).
     pub fn exit(&self) -> V3 {
         [self.entrance_x as f32, 0.0, self.entrance_z as f32]
+    }
+
+    /// Centre of the founding chamber's floor (x, depth, z), where the queen lives.
+    pub fn chamber_floor(&self) -> V3 {
+        [self.entrance_x as f32, 10.6, self.entrance_z as f32]
+    }
+
+    /// A newborn worker `a` (just added to the colony's ants) appears at `p`, standing on the
+    /// chamber floor. Grows the per-ant arrays to the colony size.
+    pub fn add_newborn(&mut self, ants: &mut Ants, a: usize, p: V3, heading: f32) {
+        let n = ants.count;
+        self.pos.resize(n * 3, 0.0);
+        self.head.resize(n * 3, 0.0);
+        self.up.resize(n * 3, 0.0);
+        self.activity.resize(n, activity::RESTING);
+        self.hold.resize(n, 0);
+        self.lock.resize(n, 0);
+        ants.underground[a] = 1;
+        self.set_body(a, p, [libm::cosf(heading), 0.0, libm::sinf(heading)], [0.0, -1.0, 0.0]);
+        self.activity[a] = activity::RESTING;
+        self.events.push(Event { tick: self.tick, ant: a as u32, kind: log::HATCHED, x: p[0] as u16, y: p[1] as u16, z: p[2] as u16 });
     }
 
     fn recount(&mut self) {

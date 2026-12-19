@@ -187,18 +187,21 @@ export interface AntBrain {
 }
 
 /** Underground nest arrays (engine/src/ffi_learn.rs ug_field). */
-export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntX: 4, AntY: 5, AntHeading: 6, AntCarrying: 7, AntActivity: 8, AntOutputs: 9, AntPresent: 10 } as const;
+export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntPos: 4, AntHead: 5, AntUp: 6, AntCarrying: 7, AntActivity: 8, AntOutputs: 9, AntPresent: 10 } as const;
 /** Soil value of rock (cannot be dug). */
 export const UG_ROCK = 255;
 /** Underground log event kinds (engine/src/underground.rs log). */
 export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5 } as const;
 
 export interface UndergroundReport {
+  /** The nest block in cells: across (x), down (depth), along (z). */
   width: number;
-  height: number;
-  /** Rows above this are open air outside (the surface profile is drawn there). */
-  ground: number;
+  depth: number;
+  length: number;
   entranceX: number;
+  entranceZ: number;
+  /** Bumped whenever soil or loose pellets change. */
+  version: number;
   /** Most ants underground at once. */
   capacity: number;
   /** Colony size (all ants, above and below ground). */
@@ -218,28 +221,62 @@ export interface UndergroundReport {
   /** Ants underground per activity, indexed like activityNames. */
   activity: number[];
   activityNames: string[];
-  /** Events since the previous report: tick, ant (colony id), kind (UgEvent), cell x/y. */
-  events: { tick: number; ant: number; kind: number; x: number; y: number }[];
+  /** Events since the previous report: tick, ant (colony id), kind (UgEvent), cell x / depth / z. */
+  events: { tick: number; ant: number; kind: number; x: number; y: number; z: number }[];
   hash: number;
 }
 
-/** The ants below ground are listed compactly: entry i is colony ant antIds[i]. */
+/** Rows of open air drawn above the ground in the side view. */
+export const SIDE_AIR = 10;
+
+/** The whole nest seen from the side (every tunnel at any z flattened onto one plane). */
+export interface NestSide {
+  grid: Uint8Array;
+  loose: Uint8Array;
+  pheromone: Float32Array;
+}
+
+/** The 3D nest itself (index (depth * length + z) * width + x). */
+export interface NestBlock {
+  soil: Uint8Array;
+  loose: Uint8Array;
+  version: number;
+}
+
+/**
+ * The ants below ground are listed compactly: entry i is colony ant antIds[i].
+ * The side-view fields (height, ground, grid, loose, pheromone, antX, antY, antHeading) keep the
+ * shape the 2D nest view reads; block and side are sent only when they change (null otherwise:
+ * the receiver keeps the last ones).
+ */
 export interface UndergroundFrame extends UndergroundReport {
-  /** Ants underground right now (length of the ant arrays below). */
+  /** Side view: rows = SIDE_AIR of air, then the depth. */
+  height: number;
+  ground: number;
   workers: number;
   antIds: Uint32Array;
   /** Per colony ant (full length): 1 while it is underground. */
   below: Uint8Array;
+  block: NestBlock | null;
+  side: NestSide | null;
   grid: Uint8Array;
   loose: Uint8Array;
   pheromone: Float32Array;
   mound: Float32Array;
+  /** Side view position and heading. */
   antX: Float32Array;
   antY: Float32Array;
   antHeading: Float32Array;
+  /** 3D: x, depth, z per ant; heading and surface normal (unit vectors, depth axis down). */
+  antPos: Float32Array;
+  antHead: Float32Array;
+  antUp: Float32Array;
   antCarry: Uint8Array;
   antActivity: Uint8Array;
 }
+
+const EMPTY_U8 = new Uint8Array(0);
+const EMPTY_F32 = new Float32Array(0);
 
 interface Exports {
   memory: WebAssembly.Memory;
@@ -290,6 +327,7 @@ interface Exports {
   sim_ant_brain_stats(h: number, ant: number): number;
   sim_ug_ptr(h: number, id: number): number;
   sim_ug_report(h: number): number;
+  sim_ug_version(h: number): number;
 }
 
 /** Bytes placed in engine memory for one call, then freed. */
@@ -519,12 +557,19 @@ export class Sim {
     this.x.sim_underground(this.h, seed, workers);
   }
 
-  /** Copy of the underground state, with the events since the last call; null when off. */
-  underground(): UndergroundFrame | null {
+  /** The underground state, with the events since the last call; null when off. With `grids`,
+   *  also copies of the 3D block and the side view built from it (heavier: send them only when
+   *  `version` has changed). */
+  /** Soil version of the nest (-1 when there is none): changes whenever soil or loose pellets do. */
+  undergroundVersion(): number {
+    return this.x.sim_ug_version(this.h);
+  }
+
+  underground(grids: boolean): UndergroundFrame | null {
     if (!this.x.sim_ug_report(this.h)) return null;
     const r = JSON.parse(this.readOut()) as UndergroundReport;
     const buf = this.x.memory.buffer;
-    const cells = r.width * r.height;
+    const cells = r.width * r.depth * r.length;
     const f32 = (id: number, n: number) => new Float32Array(buf, this.x.sim_ug_ptr(this.h, id), n);
     const u8 = (id: number, n: number) => new Uint8Array(buf, this.x.sim_ug_ptr(this.h, id), n);
     const n = r.colony;
@@ -532,27 +577,48 @@ export class Sim {
     const alive = new Uint8Array(buf, this.x.sim_field_ptr(this.h, Field.AntAlive), n);
     const ids: number[] = [];
     for (let a = 0; a < n; a++) if (below[a] && alive[a]) ids.push(a);
-    const pick = <T extends Float32Array | Uint8Array>(src: T, out: T, f: (v: number) => number = (v) => v) => {
-      ids.forEach((a, i) => (out[i] = f(src[a])));
-      return out;
-    };
     const k = ids.length;
-    return {
+    const pos = f32(UgField.AntPos, n * 3), head = f32(UgField.AntHead, n * 3), up = f32(UgField.AntUp, n * 3);
+    const carry = u8(UgField.AntCarrying, n), act = u8(UgField.AntActivity, n);
+    const f: UndergroundFrame = {
       ...r,
-      grid: u8(UgField.Soil, cells).slice(),
-      loose: u8(UgField.Loose, cells).slice(),
-      pheromone: f32(UgField.Pheromone, cells).slice(),
-      mound: f32(UgField.Mound, r.width).slice(),
+      height: r.depth + SIDE_AIR,
+      ground: SIDE_AIR,
       workers: k,
       antIds: Uint32Array.from(ids),
       below,
-      antX: pick(f32(UgField.AntX, n), new Float32Array(k)),
-      antY: pick(f32(UgField.AntY, n), new Float32Array(k)),
-      antHeading: pick(f32(UgField.AntHeading, n), new Float32Array(k)),
+      block: null,
+      side: null,
+      grid: EMPTY_U8,
+      loose: EMPTY_U8,
+      pheromone: EMPTY_F32,
+      mound: f32(UgField.Mound, r.width).slice(),
+      antX: new Float32Array(k),
+      antY: new Float32Array(k),
+      antHeading: new Float32Array(k),
+      antPos: new Float32Array(k * 3),
+      antHead: new Float32Array(k * 3),
+      antUp: new Float32Array(k * 3),
       // 1 while holding a soil pellet.
-      antCarry: pick(u8(UgField.AntCarrying, n), new Uint8Array(k), (v) => (v === Carry.Soil ? 1 : 0)),
-      antActivity: pick(u8(UgField.AntActivity, n), new Uint8Array(k)),
+      antCarry: Uint8Array.from(ids, (a) => (carry[a] === Carry.Soil ? 1 : 0)),
+      antActivity: Uint8Array.from(ids, (a) => act[a]),
     };
+    ids.forEach((a, i) => {
+      for (let c = 0; c < 3; c++) {
+        f.antPos[i * 3 + c] = pos[a * 3 + c];
+        f.antHead[i * 3 + c] = head[a * 3 + c];
+        f.antUp[i * 3 + c] = up[a * 3 + c];
+      }
+      f.antX[i] = pos[a * 3];
+      f.antY[i] = pos[a * 3 + 1] + SIDE_AIR;
+      f.antHeading[i] = Math.atan2(head[a * 3 + 1], head[a * 3]);
+    });
+    if (grids) {
+      const soil = u8(UgField.Soil, cells).slice(), loose = u8(UgField.Loose, cells).slice();
+      f.block = { soil, loose, version: r.version };
+      f.side = sideView(r, soil, loose, f32(UgField.Pheromone, cells));
+    }
+    return f;
   }
 
   learningStats(): LearningStats {
@@ -608,4 +674,29 @@ export class Sim {
     if (!this.freed) this.x.sim_free(this.h);
     this.freed = true;
   }
+}
+
+/** Flatten the 3D nest onto its front: a column is open where any cell behind it is open. */
+function sideView(r: UndergroundReport, soil: Uint8Array, loose: Uint8Array, pher: Float32Array): NestSide {
+  const { width: W, depth: D, length: L, entranceZ } = r;
+  const H = D + SIDE_AIR;
+  const grid = new Uint8Array(W * H), lo = new Uint8Array(W * H), ph = new Float32Array(W * H);
+  for (let y = 0; y < D; y++) {
+    for (let x = 0; x < W; x++) {
+      const o = (y + SIDE_AIR) * W + x;
+      let open = false, sumLoose = 0, maxP = 0;
+      for (let z = 0; z < L; z++) {
+        const i = (y * L + z) * W + x;
+        if (soil[i] === 0) {
+          open = true;
+          sumLoose += loose[i];
+          if (pher[i] > maxP) maxP = pher[i];
+        }
+      }
+      grid[o] = open ? 0 : soil[(y * L + entranceZ) * W + x];
+      lo[o] = Math.min(255, sumLoose);
+      ph[o] = maxP;
+    }
+  }
+  return { grid, loose: lo, pheromone: ph };
 }

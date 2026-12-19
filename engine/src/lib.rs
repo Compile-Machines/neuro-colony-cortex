@@ -14,6 +14,7 @@ pub mod ffi_learn;
 pub mod field;
 pub mod instinct;
 pub mod learning;
+pub mod queen;
 pub mod rng;
 pub mod sim;
 pub mod supervised;

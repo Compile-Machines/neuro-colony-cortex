@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Layers, WorldDrawer } from '../render/worldRenderer';
-import type { EngineInfo, UndergroundFrame } from '../engine/engine';
+import type { EngineInfo, NestBlock, NestSide, UndergroundFrame } from '../engine/engine';
 import type { FromSimWorker, LiveFrame, RunRequest, SimSpeed, StaticFrame, ToSimWorker } from '../workers/protocol';
 
 /**
@@ -12,6 +12,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
   const rendererRef = useRef<WorldDrawer | null>(null);
   const staticRef = useRef<StaticFrame | null>(null);
   const brainRef = useRef<{ draw(f: LiveFrame): void } | null>(null);
+  const gridsRef = useRef<{ block: NestBlock; side: NestSide } | null>(null);
   const nestRef = useRef<{ draw(f: UndergroundFrame): void } | null>(null);
   const antBrainRef = useRef<{ draw(f: LiveFrame): void } | null>(null);
   /** Every underground event (newest last, capped), collected from every frame, not just the ones React sees. */
@@ -54,6 +55,14 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
         genomeWaiters.current.delete(m.requestId);
       }
       else {
+        // The nest's grids come only when they change: keep the last ones on every frame.
+        const ug = m.underground;
+        if (ug) {
+          const keep = gridsRef.current;
+          if (ug.block && ug.side) gridsRef.current = { block: ug.block, side: ug.side };
+          else if (keep) Object.assign(ug, { block: keep.block, side: keep.side });
+          if (ug.side) Object.assign(ug, { grid: ug.side.grid, loose: ug.side.loose, pheromone: ug.side.pheromone });
+        } else gridsRef.current = null;
         frameRef.current = m;
         rendererRef.current?.draw(m, layersRef.current);
         brainRef.current?.draw(m);

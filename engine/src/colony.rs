@@ -87,6 +87,20 @@ impl Colony {
         }
     }
 
+    /// Room for `n` ants (new workers are born during a run).
+    pub fn ensure(&mut self, n: usize) {
+        if self.potential.len() >= n {
+            return;
+        }
+        self.potential.resize(n, 0.0);
+        self.fired.resize(n, 0);
+        self.prev_fired.resize(n, 0);
+        self.refractory.resize(n, 0);
+        self.prev_hidden.resize(n * N_HIDDEN, 0.0);
+        self.degree.resize(n, 0);
+        self.cell_ants.resize(n, 0);
+    }
+
     /// Form links between touching ants, fade the rest.
     pub fn update_links(&mut self, w: &World, ants: &Ants) {
         // Bucket ants by cell (counting sort: deterministic order).

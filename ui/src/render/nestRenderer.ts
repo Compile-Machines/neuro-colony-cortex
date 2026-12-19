@@ -54,7 +54,7 @@ export class NestRenderer {
     this.frame = f;
     const now = performance.now();
     for (const e of f.events) {
-      if (e.kind === UgEvent.Dug || e.kind === UgEvent.CarriedUp) this.flashes.push({ x: e.x, y: e.y, kind: e.kind, at: now });
+      if (e.kind === UgEvent.Dug || e.kind === UgEvent.CarriedUp) this.flashes.push({ x: e.x, y: e.y + f.ground, kind: e.kind, at: now });
     }
     if (this.flashes.length > 300) this.flashes.splice(0, this.flashes.length - 300);
     this.paintCells(f);
@@ -148,6 +148,7 @@ export class NestRenderer {
   /** SUB x SUB texture pixels per cell, so soil has grain and tunnel edges stay sharp. */
   private paintCells(f: UndergroundFrame): void {
     const { width: W, height: H, ground } = f;
+    if (f.grid.length !== W * H) return;
     const SUB = 4, TW = W * SUB;
     if (!this.img || this.img.width !== TW || this.img.height !== H * SUB) {
       this.cellCanvas.width = TW;

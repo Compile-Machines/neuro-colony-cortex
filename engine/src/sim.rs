@@ -77,6 +77,8 @@ pub struct Simulation {
     pub stats: [f64; STAT_FIELDS.len()],
     /// The nest underground, if switched on (off by default; it does not change the surface).
     pub underground: Option<crate::underground::Underground>,
+    /// The queen in the nest's founding chamber; lives while the underground nest is open.
+    pub queen: Option<crate::queen::Queen>,
 }
 
 impl Simulation {
@@ -121,6 +123,7 @@ impl Simulation {
             last_drained: 0.0,
             stats: [0.0; STAT_FIELDS.len()],
             underground: None,
+            queen: None,
         }
     }
 
@@ -150,6 +153,7 @@ impl Simulation {
             u.exchange(&self.world, &mut self.ants);
         }
         ctrl.learn(&self.ants);
+        self.queen_step();
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
         if !self.pheromones_enabled {
             self.world.pheromone.fill(0.0);
@@ -184,6 +188,37 @@ impl Simulation {
         self.underground = (capacity > 0).then(|| crate::underground::Underground::new(crate::rng::derive_seed(seed, &[40]), capacity, self.ants.count));
         if let Some(u) = &mut self.underground {
             u.tick = self.tick;
+        }
+        self.queen = self.underground.as_ref().map(|u| {
+            let f = u.chamber_floor();
+            crate::queen::Queen::new(f[0], f[1], f[2], self.tick, u64::from(self.metrics.food_delivered))
+        });
+    }
+
+    /// The queen lays and the brood grows; workers that hatch join the colony underground.
+    fn queen_step(&mut self) {
+        let (Some(q), Some(u)) = (&mut self.queen, &mut self.underground) else { return };
+        let laid = q.stats.eggs_laid;
+        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count);
+        if q.stats.eggs_laid > laid {
+            let p = q.brood.last().map_or([0.0; 3], |b| b.pos);
+            u.events.push(crate::underground::Event {
+                tick: self.tick,
+                ant: self.ants.count as u32,
+                kind: crate::underground::log::EGG_LAID,
+                x: p[0] as u16,
+                y: p[1] as u16,
+                z: p[2] as u16,
+            });
+        }
+        let Some(nest) = self.world.nests.first() else { return };
+        let (hx, hy) = (nest.x, nest.y);
+        for p in born {
+            // On the surface it would stand at the nest; it starts underground in the chamber.
+            let heading = libm::atan2f(p[2] - q.pos[2], p[0] - q.pos[0]);
+            let a = self.ants.push(hx, hy, heading);
+            u.add_newborn(&mut self.ants, a, p, heading);
+            self.colony.ensure(self.ants.count);
         }
     }
 

@@ -117,6 +117,26 @@ impl Ants {
         }
     }
 
+    /// Add one living ant (a newborn worker) at the end; returns its index. Everything else
+    /// that keeps per-ant state grows to match on its own (see `Simulation::add_ant`).
+    pub fn push(&mut self, x: f32, y: f32, heading: f32) -> usize {
+        let a = self.count;
+        self.count += 1;
+        self.x.push(x);
+        self.y.push(y);
+        self.heading.push(heading);
+        self.carrying.push(0);
+        self.job.push(0);
+        self.alive.push(1);
+        self.inputs.extend_from_slice(&[0.0; N_INPUTS]);
+        self.outputs.extend_from_slice(&[0.0; N_OUTPUTS]);
+        self.hidden.extend_from_slice(&[0.0; N_HIDDEN]);
+        self.colony_signal.push(0.0);
+        self.events.push(0);
+        self.underground.push(0);
+        a
+    }
+
     /// Alive and above ground.
     #[inline]
     pub fn on_surface(&self, a: usize) -> bool {

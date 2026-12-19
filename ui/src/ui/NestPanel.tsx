@@ -9,7 +9,8 @@ const LOG_ROWS = 12;
 const LOG_REFRESH_MS = 1000;
 
 function describe(e: UndergroundFrame['events'][number], ground: number): string {
-  const depth = Math.max(0, e.y - ground);
+  const depth = e.y;
+  void ground;
   switch (e.kind) {
     case UgEvent.Dug:
       return `Ant ${e.ant} dug soil at depth ${depth}`;
