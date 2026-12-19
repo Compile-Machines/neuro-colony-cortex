@@ -25,7 +25,7 @@
 //! jaws. What they do with those senses is up to each ant's network: nothing steers them. Loose
 //! pellets fall to the tunnel floor. Simplifications: soil does not cave in, one entrance.
 
-use crate::ants::{Ants, FEELER_ANGLE, N_INPUTS, N_OUTPUTS, OBSTACLE, event, out};
+use crate::ants::{ANT_SIDES, Ants, FEELER_ANGLE, FOOD_SIDES, MATERIAL_SIDES, N_INPUTS, N_OUTPUTS, OBSTACLE, event, out};
 use crate::constants::{ANT_MAX_SPEED, ANT_MAX_TURN, carry, job, material};
 use crate::queen::Queen;
 use crate::rng::Rng;
@@ -591,12 +591,16 @@ impl Underground {
                 };
                 inp[s] = v / (v + 3.0);
             }
-            // Soil just ahead plays the part of food smell.
-            inp[3] = match self.face_ahead(p, h, up) {
+            // Soil just ahead (or to a side) plays the part of food smell.
+            let soil_at = |dir: V3| match self.face_ahead(p, dir, up) {
                 Some(c) if self.loose[c] > 0 => 0.6,
                 Some(_) => 0.75,
                 None => 0.0,
             };
+            inp[3] = soil_at(h);
+            inp[FOOD_SIDES] = soil_at(rotate(h, up, -SENSE_ANGLE));
+            inp[FOOD_SIDES + 1] = soil_at(rotate(h, up, SENSE_ANGLE));
+            let right = cross(up, h);
             // The way out along the tunnels, on the surface the ant stands on. When it points
             // off that surface (the exit is overhead), the ant keeps going straight until it
             // meets a wall it can climb.
@@ -633,10 +637,19 @@ impl Underground {
                         if self.loose[i] > 0 {
                             loose += 1;
                         }
+                        let side = dot(right, [dx as f32, dy as f32, dz as f32]);
+                        if side.abs() >= 0.5 {
+                            let s = usize::from(side > 0.0);
+                            inp[ANT_SIDES + s] += f32::from(self.occ[i]) / 8.0;
+                            inp[MATERIAL_SIDES + s] += if self.loose[i] > 0 { 1.0 / 9.0 } else { 0.0 };
+                        }
                     }
                 }
             }
             inp[8] = (n.saturating_sub(1) as f32 / 8.0).min(1.0);
+            for v in &mut inp[ANT_SIDES..MATERIAL_SIDES + 2] {
+                *v = v.min(1.0);
+            }
             inp[9] = 0.0;
             inp[10] = if seen > 0 { (loose as f32 / seen as f32).min(1.0) } else { 0.0 };
             inp[11] = if self.passable(add(p, h, 1.0)) { 0.0 } else { 1.0 };

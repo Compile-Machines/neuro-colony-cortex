@@ -5,12 +5,16 @@ import type { LiveFrame } from '../workers/protocol';
 
 const COL_IN = new THREE.Color(0x9ec28a);
 const COL_HID = new THREE.Color(0xc99ab5);
+const COL_ASSOC = new THREE.Color(0xa79be0);
+const COL_GROWN = new THREE.Color(0xf4efe6);
 const COL_OUT = new THREE.Color(0xe3b25b);
 const WIRE = new THREE.Color(0x3f7fc4);
 const POS = new THREE.Color(0xffe3ae);
 const NEG = new THREE.Color(0xf0705c);
 const N_NODES = L.nI + L.nH + L.nO;
-const N_EDGES = L.nH * L.nI + L.nH * L.nH + L.nO * L.nH;
+const N_EDGES = L.nM * L.nI + L.nM * L.nM + L.nO * L.nM + L.nA * L.nM + L.nO * L.nA;
+/** First association neuron and first action among the nodes. */
+const ASSOC = L.nI + L.nM, ACTION = L.nI + L.nH;
 /** Straight pieces per curved connection. */
 const STEPS = 12;
 /** Most signals shown travelling at once (the strongest), and how long one crossing takes. */
@@ -19,17 +23,22 @@ const DOT_MS = 900;
 /** Half width and half height of the drawn brain (scene units). */
 const FIT_X = 7.6, FIT_Y = 4.7;
 /** Senses that belong to one side of the body. */
-const SIDE: Record<number, number> = { 0: -1, 2: 1, 20: -1, 21: 1 };
+const SIDE: Record<number, number> = { 0: -1, 2: 1, 20: -1, 21: 1, 22: -1, 23: 1, 24: -1, 25: 1, 26: -1, 27: 1 };
 
 /** Connection e runs from neuron FROM[e] to TO[e], in the order the weights are stored. */
 const FROM = new Uint8Array(N_EDGES), TO = new Uint8Array(N_EDGES), WEIGHT = new Uint16Array(N_EDGES);
 {
   let e = 0;
   const add = (a: number, b: number, w: number) => { FROM[e] = a; TO[e] = b; WEIGHT[e++] = w; };
-  for (let j = 0; j < L.nH; j++) for (let k = 0; k < L.nI; k++) add(k, L.nI + j, L.wIn + j * L.nI + k);
-  for (let j = 0; j < L.nH; j++) for (let k = 0; k < L.nH; k++) add(L.nI + k, L.nI + j, L.wRec + j * L.nH + k);
-  for (let o = 0; o < L.nO; o++) for (let k = 0; k < L.nH; k++) add(L.nI + k, L.nI + L.nH + o, L.wOut + o * L.nH + k);
+  for (let j = 0; j < L.nM; j++) for (let k = 0; k < L.nI; k++) add(k, L.nI + j, L.wIn + j * L.nI + k);
+  for (let j = 0; j < L.nM; j++) for (let k = 0; k < L.nM; k++) add(L.nI + k, L.nI + j, L.wRec + j * L.nM + k);
+  for (let o = 0; o < L.nO; o++) for (let k = 0; k < L.nM; k++) add(L.nI + k, ACTION + o, L.wOut + o * L.nM + k);
+  for (let n = 0; n < L.nA; n++) for (let k = 0; k < L.nM; k++) add(L.nI + k, ASSOC + n, L.wA + n * L.nM + k);
+  for (let o = 0; o < L.nO; o++) for (let n = 0; n < L.nA; n++) add(ASSOC + n, ACTION + o, L.wAO + o * L.nA + n);
 }
+
+/** Which nodes this brain has: all but the association neurons it has not grown. */
+const nodesOf = (w: Float32Array) => Array.from({ length: N_NODES }, (_, i) => i < ASSOC || i >= ACTION || w[L.gate + i - ASSOC] > 0);
 
 function hash01(i: number, salt: number): number {
   const s = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
@@ -39,18 +48,23 @@ function hash01(i: number, salt: number): number {
 /**
  * Where each neuron sits, worked out from this ant's own wiring: strongly connected neurons pull
  * together and all push apart, as connectome maps are drawn. Left memory neurons stay in the left
- * half, right ones in the right, senses start in front (top) and actions behind (bottom).
+ * half, right ones in the right, senses start in front (top) and actions behind (bottom), with the
+ * association neurons between memory and actions.
  */
-function connectomeLayout(w: Float32Array): THREE.Vector3[] {
+function connectomeLayout(w: Float32Array, has: boolean[]): THREE.Vector3[] {
   const home: THREE.Vector3[] = [];
   for (let k = 0; k < L.nI; k++) {
     const t = ((k * 0.618) % 1) * 2 - 1;
-    home.push(new THREE.Vector3(SIDE[k] ? SIDE[k] * 6 : t * 5.5, 3.6 - 2.2 * t * t + hash01(k, 1) * 1.6, (hash01(k, 2) - 0.5) * 6));
+    home.push(new THREE.Vector3(SIDE[k] ? SIDE[k] * (k < 22 ? 6 : 5) : t * 5.5, 3.6 - 2.2 * t * t + hash01(k, 1) * 1.6, (hash01(k, 2) - 0.5) * 6));
   }
-  const half = L.nH / 2;
-  for (let j = 0; j < L.nH; j++) {
+  const half = L.nM / 2, pairs = L.nA / 2;
+  for (let j = 0; j < L.nM; j++) {
     const side = j < half ? -1 : 1, a = ((j % half) / half) * Math.PI * 2;
-    home.push(new THREE.Vector3(side * (3.8 + Math.cos(a) * 1.8), Math.sin(a) * 2 - 0.4, Math.sin(a * 2 + 1) * 2.2));
+    home.push(new THREE.Vector3(side * (3.8 + Math.cos(a) * 1.8), Math.sin(a) * 2 - 0.1, Math.sin(a * 2 + 1) * 2.2));
+  }
+  for (let n = 0; n < L.nA; n++) {
+    const side = n < pairs ? -1 : 1, p = n % pairs;
+    home.push(new THREE.Vector3(side * (0.7 + (p % 4) * 1.5), -2.5 - Math.floor(p / 4) * 0.45, (hash01(p, 4) - 0.5) * 3));
   }
   for (let o = 0; o < L.nO; o++) home.push(new THREE.Vector3((o / (L.nO - 1) - 0.5) * 7, -4.4 + Math.abs(o - 3) * 0.35, (hash01(o, 3) - 0.5) * 3));
 
@@ -61,6 +75,7 @@ function connectomeLayout(w: Float32Array): THREE.Vector3[] {
     for (let i = 0; i < N_NODES; i++) f[i].subVectors(home[i], p[i]).multiplyScalar(0.12);
     for (let i = 0; i < N_NODES; i++)
       for (let j = i + 1; j < N_NODES; j++) {
+        if (!has[i] || !has[j]) continue;
         d.subVectors(p[i], p[j]);
         d.multiplyScalar(1.1 / Math.max(0.05, d.lengthSq()) / Math.max(0.2, d.length()));
         f[i].add(d);
@@ -76,7 +91,7 @@ function connectomeLayout(w: Float32Array): THREE.Vector3[] {
     for (let i = 0; i < N_NODES; i++) p[i].add(f[i].multiplyScalar(0.35).clampLength(0, 0.5));
   }
   // Centre it and fit it to the frame the camera shows.
-  const box = new THREE.Box3().setFromPoints(p), mid = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const box = new THREE.Box3().setFromPoints(p.filter((_, i) => has[i])), mid = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
   const k = new THREE.Vector3(2 * FIT_X / size.x, 2 * FIT_Y / size.y, Math.min(1, 2 * FIT_Y / size.z));
   for (const v of p) v.sub(mid).multiply(k);
   return p;
@@ -84,6 +99,7 @@ function connectomeLayout(w: Float32Array): THREE.Vector3[] {
 
 /**
  * One ant's own brain drawn as a connectome: every neuron and every connection it really has.
+ * Neurons it grew while learning are drawn near white, and appear when it grows them.
  * Blue is the wiring (brighter = stronger weight). On top, a connection lights up with the signal
  * it carries this tick (weight times the activity feeding it): warm excites, red inhibits. Moving
  * dots are the strongest of those signals. Nothing is invented.
@@ -104,6 +120,7 @@ export class AntBrain3D {
   private signal = new Float32Array(N_EDGES);
   private size = new Float32Array(N_NODES).fill(0.2);
   private ant: number | null = null;
+  private has: boolean[] = new Array(N_NODES).fill(true);
   private weights: Float32Array | null = null;
   private hovered: number | null = null;
   private raf = 0;
@@ -140,6 +157,11 @@ export class AntBrain3D {
     this.loop();
   }
 
+  /** Whether this ant's brain has node i (association neurons are grown). */
+  exists(i: number): boolean {
+    return this.has[i];
+  }
+
   /** The neuron under the pointer, if any. */
   get hover(): number | null {
     return this.hovered;
@@ -155,6 +177,7 @@ export class AntBrain3D {
     const r = this.canvas.getBoundingClientRect();
     let best: number | null = null, bd = 14;
     for (let i = 0; i < N_NODES; i++) {
+      if (!this.has[i]) continue;
       const p = this.project(i), d = Math.hypot(p.x - (e.clientX - r.left), p.y - (e.clientY - r.top));
       if (d < bd) { bd = d; best = i; }
     }
@@ -179,7 +202,7 @@ export class AntBrain3D {
   }
 
   private place(w: Float32Array): void {
-    this.pos = connectomeLayout(w);
+    this.pos = connectomeLayout(w, this.has);
     const p = new THREE.Vector3();
     for (let e = 0; e < N_EDGES; e++) {
       // Curves lean toward the middle of the brain, so fibres gather into tracts.
@@ -195,20 +218,26 @@ export class AntBrain3D {
 
   draw(f: LiveFrame, b: AntBrain): void {
     const a = b.ant, w = (this.weights = b.weights);
-    if (a !== this.ant) {
-      // The map is made once per ant; learning then changes colours, not places.
+    const has = nodesOf(w);
+    if (a !== this.ant || has.some((v, i) => v !== this.has[i])) {
+      // The map is made once per ant, and again when it grows neurons; otherwise learning changes
+      // colours, not places.
       this.ant = a;
+      this.has = has;
+      if (this.hovered !== null && !has[this.hovered]) this.hovered = null;
       this.place(w);
     }
+    // Growing fills the first free place, so the pairs grown in this life are the last ones.
+    const pairs = L.nA / 2, firstGrown = has.slice(ASSOC, ASSOC + pairs).filter(Boolean).length - b.grown / 2;
     const x = f.antInputs.subarray(a * L.nI, (a + 1) * L.nI);
     const h = f.antHidden.subarray(a * L.nH, (a + 1) * L.nH);
     const out = f.antOutputs.subarray(a * L.nO, (a + 1) * L.nO);
-    const act = (i: number) => (i < L.nI ? x[i] : i < L.nI + L.nH ? h[i - L.nI] : out[i - L.nI - L.nH]);
+    const act = (i: number) => (i < L.nI ? x[i] : i < ACTION ? h[i - L.nI] : out[i - ACTION]);
     for (let i = 0; i < N_NODES; i++) {
-      const base = i < L.nI ? COL_IN : i < L.nI + L.nH ? COL_HID : COL_OUT;
+      const base = i < L.nI ? COL_IN : i < ASSOC ? COL_HID : i >= ACTION ? COL_OUT : (i - ASSOC) % pairs >= firstGrown ? COL_GROWN : COL_ASSOC;
       const v = Math.min(1, Math.abs(act(i)));
       this.nodes.setColorAt(i, this.c.copy(base).multiplyScalar(0.3 + 0.9 * v));
-      this.size[i] = 0.13 + 0.15 * v;
+      this.size[i] = has[i] ? 0.13 + 0.15 * v : 0;
     }
     this.nodes.instanceColor!.needsUpdate = true;
     for (let e = 0; e < N_EDGES; e++) this.signal[e] = w[WEIGHT[e]] * act(FROM[e]);
@@ -225,7 +254,8 @@ export class AntBrain3D {
     }
     const order: number[] = [];
     for (let e = 0; e < N_EDGES; e++) {
-      const s = this.signal[e] / maxS, k = Math.abs(s) ** 1.8 * 0.5, wire = 0.02 + 0.2 * (Math.abs(w[WEIGHT[e]]) / maxW);
+      const s = this.signal[e] / maxS, k = Math.abs(s) ** 1.8 * 0.5;
+      const wire = this.has[FROM[e]] && this.has[TO[e]] ? 0.012 + 0.13 * (Math.abs(w[WEIGHT[e]]) / maxW) : 0;
       // Pointing at a neuron shows its own connections and quiets the rest.
       const mine = this.hovered === null ? 1 : FROM[e] === this.hovered || TO[e] === this.hovered ? 2.6 : 0.1;
       const lit = s >= 0 ? POS : NEG;

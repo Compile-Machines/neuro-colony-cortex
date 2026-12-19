@@ -13,7 +13,7 @@ use crate::sim::Simulation;
 use crate::supervised::{PretrainConfig, Pretrainer};
 
 thread_local! {
-    static LEARN_STATS: RefCell<[f64; 6]> = const { RefCell::new([0.0; 6]) };
+    static LEARN_STATS: RefCell<[f64; 7]> = const { RefCell::new([0.0; 7]) };
     static LEARNED: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -59,7 +59,7 @@ pub unsafe extern "C" fn sim_set_learning(h: *mut Simulation, on: u32, rate: f32
     1
 }
 
-/// [on, total reward, reward last tick, updates, last step size, total weight movement].
+/// [on, total reward, reward last tick, updates, last step size, total weight movement, neurons grown].
 ///
 /// # Safety
 /// `h` must be a live simulation.
@@ -67,8 +67,8 @@ pub unsafe extern "C" fn sim_set_learning(h: *mut Simulation, on: u32, rate: f32
 pub unsafe extern "C" fn sim_learning_stats(h: *mut Simulation) -> *const f64 {
     let s = unsafe { &mut *h };
     let v = match s.controller.as_neural().and_then(|nc| nc.learner.as_ref()) {
-        Some(l) => [1.0, l.stats.total_reward, f64::from(l.stats.tick_reward), l.stats.updates as f64, f64::from(l.stats.last_step), l.stats.travelled],
-        None => [0.0; 6],
+        Some(l) => [1.0, l.stats.total_reward, f64::from(l.stats.tick_reward), l.stats.updates as f64, f64::from(l.stats.last_step), l.stats.travelled, l.stats.grown as f64],
+        None => [0.0; 7],
     };
     LEARN_STATS.with(|b| {
         *b.borrow_mut() = v;
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn sim_ant_weights(h: *mut Simulation, ant: u32) -> *const
 }
 
 /// [how far ant `ant`'s genes are from the founding brain (root mean square), its reward since
-/// learning started]. Zeros without neural brains.
+/// learning started, neurons it grew in its life]. Zeros without neural brains.
 ///
 /// # Safety
 /// `h` must be a live simulation.
@@ -115,9 +115,9 @@ pub unsafe extern "C" fn sim_ant_brain_stats(h: *mut Simulation, ant: u32) -> *c
             let n = crate::brain::LEARNABLE;
             let d = (g[..n].iter().zip(&f[..n]).map(|(x, y)| f64::from(x - y).powi(2)).sum::<f64>() / n as f64).sqrt();
             let r = nc.learner.as_ref().and_then(|l| l.ant_total.get(a).copied()).unwrap_or(0.0);
-            [d, r]
+            [d, r, nc.learner.as_ref().map_or(0.0, |l| f64::from(l.grown_by(a)))]
         }
-        _ => [0.0, 0.0],
+        _ => [0.0; 3],
     };
     ANT_STATS.with(|b| {
         *b.borrow_mut() = v;
@@ -126,7 +126,7 @@ pub unsafe extern "C" fn sim_ant_brain_stats(h: *mut Simulation, ant: u32) -> *c
 }
 
 thread_local! {
-    static ANT_STATS: RefCell<[f64; 2]> = const { RefCell::new([0.0; 2]) };
+    static ANT_STATS: RefCell<[f64; 3]> = const { RefCell::new([0.0; 3]) };
 }
 
 // ---------- supervised pretraining ----------

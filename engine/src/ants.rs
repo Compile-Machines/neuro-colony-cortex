@@ -8,7 +8,7 @@ use crate::rng::Rng;
 use crate::world::World;
 
 /// What each ant senses, normalised to roughly -1..1.
-pub const INPUT_NAMES: [&str; 22] = [
+pub const INPUT_NAMES: [&str; 30] = [
     "pheromone left",
     "pheromone center",
     "pheromone right",
@@ -34,10 +34,29 @@ pub const INPUT_NAMES: [&str; 22] = [
     // Antennae touching a wall, deep water or soil to either side.
     "obstacle left",
     "obstacle right",
+    // The same things as above, but told apart by side, so an ant can steer by them. Underground,
+    // soil plays the part of food smell here too.
+    "food smell left",
+    "food smell right",
+    "ants left",
+    "ants right",
+    "material left",
+    "material right",
+    // What just happened to it.
+    "bumped",
+    "recent food",
 ];
 pub const OWN_HUNGER: usize = 18;
 pub const OWN_AGE: usize = 19;
 pub const OBSTACLE: usize = 20;
+/// Left one of each pair; the right one follows it.
+pub const FOOD_SIDES: usize = 22;
+pub const ANT_SIDES: usize = 24;
+pub const MATERIAL_SIDES: usize = 26;
+pub const BUMPED: usize = 28;
+pub const RECENT_FOOD: usize = 29;
+/// "Recent food" left after one tick (it halves in about 14 simulated seconds).
+const RECENT_FOOD_DECAY: f32 = 0.995;
 /// Angle of the antennae that feel for obstacles.
 pub const FEELER_ANGLE: f32 = 0.9;
 pub const N_INPUTS: usize = INPUT_NAMES.len();
@@ -69,7 +88,8 @@ pub struct Ants {
     pub inputs: Vec<f32>,
     /// count * N_OUTPUTS
     pub outputs: Vec<f32>,
-    /// Hidden-layer state (short-term memory), count * N_HIDDEN. Owned by the ant, used by its brain.
+    /// State of both hidden layers, count * N_HIDDEN: first the memory neurons, then the
+    /// association neurons. Owned by the ant, used by its brain.
     pub hidden: Vec<f32>,
     /// Colony signal fed back to each ant (set by the colony brain each tick).
     pub colony_signal: Vec<f32>,
@@ -85,6 +105,8 @@ pub struct Ants {
     pub lifespan: Vec<u32>,
     /// Tick it died (its place is taken by a newborn some time later).
     pub died: Vec<u64>,
+    /// 1 when it just found, delivered, gave or ate food, then fading.
+    pub recent_food: Vec<f32>,
 }
 
 /// Things an ant can run into or do in one tick. Lessons attach rewards to these.
@@ -108,8 +130,13 @@ pub mod event {
     ];
 }
 
-/// Hidden neurons per ant brain.
-pub const N_HIDDEN: usize = 20;
+/// First hidden layer: neurons with short-term memory.
+pub const N_MEMORY: usize = 20;
+/// Second hidden layer: room for this many association neurons. A brain starts with some of them
+/// and grows the others (see brain.rs); the ones it has not grown stay silent.
+pub const N_ASSOC: usize = 24;
+/// Hidden neurons per ant brain, both layers.
+pub const N_HIDDEN: usize = N_MEMORY + N_ASSOC;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Metrics {
@@ -152,6 +179,7 @@ impl Ants {
             age: vec![0; count],
             lifespan: vec![u32::MAX; count],
             died: vec![0; count],
+            recent_food: vec![0.0; count],
         }
     }
 
@@ -176,6 +204,7 @@ impl Ants {
         self.age.push(0);
         self.lifespan.push(u32::MAX);
         self.died.push(0);
+        self.recent_food.push(0.0);
         a
     }
 
@@ -185,6 +214,7 @@ impl Ants {
         (self.carrying[a], self.job[a], self.alive[a], self.events[a], self.underground[a]) = (0, 0, 1, 0, 0);
         (self.energy[a], self.age[a], self.lifespan[a], self.died[a]) = (1.0, 0, u32::MAX, 0);
         self.colony_signal[a] = 0.0;
+        self.recent_food[a] = 0.0;
         self.inputs[a * N_INPUTS..(a + 1) * N_INPUTS].fill(0.0);
         self.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS].fill(0.0);
         self.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN].fill(0.0);
@@ -305,7 +335,40 @@ pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
         for (s, side) in [-FEELER_ANGLE, FEELER_ANGLE].into_iter().enumerate() {
             let free = w.cell_at(x + libm::cosf(h + side) * 1.5, y + libm::sinf(h + side) * 1.5).is_some_and(|c| w.wall[c] == 0 && w.water[c] <= WADE_DEPTH);
             inp[OBSTACLE + s] = if free { 0.0 } else { 1.0 };
+            let ang = h + if s == 0 { -PHER_SENSE_ANGLE } else { PHER_SENSE_ANGLE };
+            let sc = w.cell_at(x + libm::cosf(ang) * 1.5, y + libm::sinf(ang) * 1.5).map_or(0.0, |c| w.scent[c]);
+            inp[FOOD_SIDES + s] = sc / (sc + 1.0);
         }
+        // Two cells around, split by which side of the body they are on.
+        let (mut by_ants, mut by_mat) = ([0u32; 2], [0u32; 2]);
+        for dy in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let side = ch * dy as f32 - sh * dx as f32;
+                let (xx, yy) = (cx + dx, cy + dy);
+                if side.abs() < 0.5 || xx < 0 || yy < 0 || xx >= width || yy >= height { continue; }
+                let (i, s) = ((yy * width + xx) as usize, usize::from(side > 0.0));
+                by_ants[s] += u32::from(occ[i]);
+                by_mat[s] += u32::from(w.material_count[i] != 0);
+            }
+        }
+        for s in 0..2 {
+            inp[ANT_SIDES + s] = (by_ants[s] as f32 / 8.0).min(1.0);
+            inp[MATERIAL_SIDES + s] = by_mat[s] as f32 / 10.0;
+        }
+    }
+}
+
+/// What happened to each ant in the last tick, felt the same above and below ground.
+pub fn sense_events(ants: &mut Ants) {
+    const FOOD: u16 = event::FOOD_PICKED | event::FOOD_DELIVERED | event::FED_NESTMATE | event::ATE;
+    for a in 0..ants.count {
+        if ants.alive[a] == 0 {
+            continue;
+        }
+        let ev = ants.events[a];
+        ants.recent_food[a] = if ev & FOOD != 0 { 1.0 } else { ants.recent_food[a] * RECENT_FOOD_DECAY };
+        ants.inputs[a * N_INPUTS + BUMPED] = if ev & event::BLOCKED != 0 { 1.0 } else { 0.0 };
+        ants.inputs[a * N_INPUTS + RECENT_FOOD] = ants.recent_food[a];
     }
 }
 

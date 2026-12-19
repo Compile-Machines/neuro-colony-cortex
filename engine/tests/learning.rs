@@ -1,6 +1,6 @@
 //! Proof that each kind of learning really learns (Stage 3), measured on worlds not trained on.
 
-use cortex_engine::brain::Brain;
+use cortex_engine::brain::{BORN_PAIRS, Brain};
 use cortex_engine::evolve::{EvalResult, EvolveConfig, Evolution, evaluate, run_generation, validate, validation_seed};
 use cortex_engine::learning::{OnlineLearner, RlParams, Rewards};
 use cortex_engine::rng::{Rng, derive_seed};
@@ -208,4 +208,42 @@ fn pretrained_ants_dig_and_put_soil_down_on_the_surface() {
     assert_eq!(u.stats.pellets_dug, loose + held + surface);
     assert!(u.stats.pellets_dug > 50, "they dig");
     assert!(surface > held, "soil carried up is put down, not held forever");
+}
+
+#[test]
+fn ants_grow_neurons_once_they_learn_something() {
+    let (pre, _) = pretrained();
+    let run = |grow_at: f32| {
+        let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 100, seed: 3, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(pre.clone()), brain_label: None };
+        let mut sim = Simulation::new(&setup);
+        let n = sim.ants.count;
+        let params = RlParams { grow_at, ..RlParams::default() };
+        sim.controller.as_neural().unwrap().learner = Some(OnlineLearner::new(n, Rewards::foraging(), params));
+        let mut had = vec![0; n];
+        for _ in 0..4000 {
+            sim.step();
+            let l = sim.controller.as_neural().unwrap().learner.as_ref().unwrap();
+            for (a, had) in had.iter_mut().enumerate() {
+                if l.grown_by(a) > *had {
+                    *had = l.grown_by(a);
+                    assert!(l.ant_total[a] > 0.0, "ant {a} grew without having earned anything");
+                }
+            }
+        }
+        sim
+    };
+    let mut sim = run(RlParams::default().grow_at);
+    let nc = sim.controller.as_neural().unwrap();
+    let l = nc.learner.as_ref().unwrap();
+    let mut growers = 0;
+    for (a, b) in nc.ant_brains.iter().enumerate() {
+        assert_eq!(b.assoc_count(), 2 * BORN_PAIRS + l.grown_by(a) as usize);
+        growers += usize::from(l.grown_by(a) > 0);
+    }
+    println!("{growers} of {} ants grew {} neurons", nc.ant_brains.len(), l.stats.grown);
+    assert!(growers > 0);
+    assert!(growers < nc.ant_brains.len(), "growing has to be earned");
+    let mut off = run(0.0);
+    let nc = off.controller.as_neural().unwrap();
+    assert!(nc.ant_brains.iter().all(|b| b.assoc_count() == 2 * BORN_PAIRS));
 }

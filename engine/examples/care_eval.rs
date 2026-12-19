@@ -1,8 +1,7 @@
 //! Can colonies keep themselves alive, and did they learn it? Runs brains on worlds never trained
 //! on, of every kind. Args: worlds ticks ants first-seed room brain.json [brain.json ...]
 //! (each file a JSON list of genes; untrained and foraging-only brains are always included).
-use cortex_engine::ants::N_HIDDEN;
-use cortex_engine::brain::{Brain, HALF, upgrade};
+use cortex_engine::brain::{Brain, PAIRS, gene, upgrade};
 use cortex_engine::rng::{Rng, derive_seed};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
 use cortex_engine::supervised::{PretrainConfig, Pretrainer};
@@ -19,21 +18,10 @@ fn main() {
         let g = upgrade(serde_json::from_str(&std::fs::read_to_string(f).expect("brain file")).expect("genes"));
         arms.push((f.clone(), Some(g)));
     }
-    // The last brain again with the neurons added in this version cut off from its actions and
-    // from the other neurons: shows whether it came to rely on them.
+    // The last brain again without its second hidden layer: shows whether it came to rely on it.
     if let Some(mut g) = arms.last().and_then(|a| a.1.clone()).filter(|_| args.len() > 5) {
-        let (rec, out) = (cortex_engine::brain::gene::W_REC, cortex_engine::brain::gene::W_OUT);
-        for j in 0..HALF {
-            for k in (0..N_HIDDEN).filter(|k| k % HALF >= 6) {
-                g[rec + j * N_HIDDEN + k] = 0.0;
-            }
-        }
-        for (i, v) in g[out..cortex_engine::brain::gene::B_OUT].iter_mut().enumerate() {
-            if i % HALF >= 6 {
-                *v = 0.0;
-            }
-        }
-        arms.push(("last brain, new neurons cut off".into(), Some(g)));
+        g[gene::A_GATE..gene::A_GATE + PAIRS].fill(-1.0);
+        arms.push(("last brain, association layer cut off".into(), Some(g)));
     }
     for preset in presets().into_iter().filter(|p| ["foraging", "walled", "river", "scarce"].contains(&p.id)) {
         println!("== {}", preset.label);

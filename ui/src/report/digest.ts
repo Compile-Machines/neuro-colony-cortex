@@ -43,7 +43,8 @@ export interface Digest {
 }
 
 // ---- Brain layout (mirrors engine/src/brain.rs; checked against EngineInfo before use) ----
-const { nI: N_IN, nH: N_H, nO: N_OUT } = BRAIN_LAYOUT;
+const { nI: N_IN, nM: N_H, nA: N_A, nO: N_OUT } = BRAIN_LAYOUT;
+const PAIRS = N_A / 2;
 const HALF = N_H / 2;
 const G_W_IN = 0;
 const G_W_REC = G_W_IN + HALF * N_IN;
@@ -51,19 +52,26 @@ const G_B_H = G_W_REC + HALF * N_H;
 const G_TAU = G_B_H + HALF;
 const G_W_OUT = G_TAU + HALF;
 const G_B_OUT = G_W_OUT + N_OUT * HALF;
-const GENOME_LEN = G_B_OUT + N_OUT - 1 + 4;
+const G_A_IN = G_B_OUT + N_OUT - 1;
+const G_A_B = G_A_IN + PAIRS * N_H;
+const G_A_OUT = G_A_B + PAIRS;
+const G_A_GATE = G_A_OUT + PAIRS * N_OUT;
+const GENOME_LEN = G_A_GATE + PAIRS + 4;
 /** Mirror of each input for the right half: [index it swaps with, sign] (brain.rs MIRROR_IN). */
 const SIDE_SENSES = [4, 13]; // directions to one side: their sign flips
-const SWAPPED: Record<number, number> = { 0: 2, 2: 0, 20: 21, 21: 20 }; // left and right twins
+/** Left and right twins among the senses, and what each pair feels. */
+const TWINS: [number, number, string][] = [[0, 2, 'pheromone'], [20, 21, 'obstacle'], [22, 23, 'food smell'], [24, 25, 'ants'], [26, 27, 'material']];
+const SWAPPED: Record<number, number> = Object.fromEntries(TWINS.flatMap(([l, r]) => [[l, r], [r, l]]));
 const MIRROR_IN = Array.from({ length: N_IN }, (_, i): [number, number] => [SWAPPED[i] ?? i, SIDE_SENSES.includes(i) ? -1 : 1]);
 const TURN = 0;
-const PHER_RIGHT = 2, NEST_SIDE = 4, HUNGER_SIDE = 13, OBSTACLE_LEFT = 20, OBSTACLE_RIGHT = 21;
+const PHER_RIGHT = 2, NEST_SIDE = 4, HUNGER_SIDE = 13, OBSTACLE_RIGHT = 21, FOOD_RIGHT = 23;
 
 export function brainLayoutMatches(info: EngineInfo): boolean {
-  return info.genomeLength === GENOME_LEN && info.inputNames.length === N_IN && info.outputNames.length === N_OUT && info.hiddenCount === N_H;
+  return info.genomeLength === GENOME_LEN && info.inputNames.length === N_IN && info.outputNames.length === N_OUT && info.memoryCount === N_H && info.assocCount === N_A;
 }
 
-/** Full two-sided input and output weights from a left-half genome (brain.rs `ties`). */
+/** Full two-sided input and output weights from a left-half genome (brain.rs `ties`). `wout` is all a
+ *  memory neuron does to an action, directly and through the association neurons. */
 export function expand(g: ArrayLike<number>): { win: Float32Array; wout: Float32Array; bout: Float32Array } {
   const win = new Float32Array(N_H * N_IN);
   const wout = new Float32Array(N_OUT * N_H);
@@ -80,6 +88,17 @@ export function expand(g: ArrayLike<number>): { win: Float32Array; wout: Float32
       const v = g[G_W_OUT + o * HALF + j];
       wout[o * N_H + j] = v;
       wout[o * N_H + r] = o === TURN ? -v : v;
+    }
+  }
+  for (let p = 0; p < PAIRS; p++) {
+    if (!(g[G_A_GATE + p] > 0)) continue;
+    for (let o = 0; o < N_OUT; o++) {
+      const say = g[G_A_OUT + p * N_OUT + o];
+      for (let k = 0; k < N_H; k++) {
+        const through = say * g[G_A_IN + p * N_H + k];
+        wout[o * N_H + k] += through;
+        wout[o * N_H + ((k + HALF) % N_H)] += o === TURN ? -through : through;
+      }
     }
   }
   for (let o = 1; o < N_OUT; o++) bout[o] = g[G_B_OUT + o - 1];
@@ -114,14 +133,16 @@ function namedPathways(p: Float32Array, info: EngineInfo): { key: string; value:
   const out: { key: string; value: number; name: string; meaning: string }[] = [
     // Turning is left minus right, so only side-to-side senses can steer.
     { key: 't-ph', value: p[TURN * N_IN + PHER_RIGHT], name: 'turning toward the stronger pheromone side', meaning: '' },
+    { key: 't-food', value: p[TURN * N_IN + FOOD_RIGHT], name: 'turning toward the stronger food smell', meaning: '' },
     { key: 't-nest', value: p[TURN * N_IN + NEST_SIDE], name: 'turning toward the nest', meaning: '' },
     { key: 't-hunger', value: p[TURN * N_IN + HUNGER_SIDE], name: 'turning toward ' + (info.inputNames[HUNGER_SIDE] ?? 'hunger in the nest'), meaning: '' },
     { key: 't-wall', value: -p[TURN * N_IN + OBSTACLE_RIGHT], name: 'turning away from an obstacle', meaning: '' },
   ];
   for (let o = 1; o < N_OUT; o++) {
     for (let k = 0; k < N_IN; k++) {
-      if (k === PHER_RIGHT || k === OBSTACLE_RIGHT || SIDE_SENSES.includes(k)) continue; // mirror twins; sides cancel out
-      const sense = k === OBSTACLE_LEFT ? 'obstacle on either side' : k === 0 ? 'pheromone on either side' : info.inputNames[k];
+      if (TWINS.some(([, r]) => r === k) || SIDE_SENSES.includes(k)) continue; // mirror twins; sides cancel out
+      const twin = TWINS.find(([l]) => l === k);
+      const sense = twin ? `${twin[2]} on either side` : info.inputNames[k];
       out.push({ key: `${o}-${k}`, value: p[o * N_IN + k], name: sense, meaning: info.outputNames[o] });
     }
   }
@@ -191,9 +212,10 @@ export function buildDigest(prev: Snapshot, cur: Snapshot, prevRates: Rates | nu
   if (cur.learning.on && prev.learning.on) {
     const reward = cur.learning.totalReward - prev.learning.totalReward;
     rates.rewardPer100 = perMin(reward, span) / Math.max(1, alive / 100);
-    facts.push(`Learning during life is ON (rate ${ctx.learnRate}). All ants update one shared brain from rewards.`);
+    facts.push(`Learning during life is ON (rate ${ctx.learnRate}). Each ant updates its own brain from its own rewards.`);
     facts.push(`Reward earned: ${f1(rates.rewardPer100)} per 100 ants per simulated minute${trend(rates.rewardPer100, prevRates?.rewardPer100)}.`);
     facts.push(`Weight updates in this window: ${cur.learning.updates - prev.learning.updates}; total weight movement ${(cur.learning.travelled - prev.learning.travelled).toFixed(3)}.`);
+    facts.push(`New neurons grown by ants in this window: ${cur.learning.grown - prev.learning.grown} (${cur.learning.grown} since learning started).`);
   } else if (cur.learning.on) {
     facts.push('Learning during life was just switched ON; its effect shows from the next report.');
   } else if (ctx.brainKind === 'neural') {
@@ -215,7 +237,8 @@ export function brainChanges(a: Float32Array, b: Float32Array, info: EngineInfo)
     ['senses -> memory', G_W_IN, G_W_REC],
     ['memory -> memory (short-term memory loop)', G_W_REC, G_B_H],
     ['memory neuron biases and time constants', G_B_H, G_W_OUT],
-    ['memory -> actions', G_W_OUT, GENOME_LEN - 4],
+    ['memory -> actions', G_W_OUT, G_A_IN],
+    ['association neurons', G_A_IN, G_A_GATE],
   ];
   const sizes = groups.map(([, s, e]) => {
     let t = 0;
