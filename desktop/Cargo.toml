@@ -1,0 +1,26 @@
+[package]
+name = "cortex-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Neuro Colony Cortex as a native desktop app"
+publish = false
+
+[dependencies]
+cortex-engine = { path = "../engine" }
+
+# Only the parts used, to keep builds small (the default set adds audio, 2D, UI, gamepads...).
+# bevy_egui 0.42 (for the panels, stage 5) needs Bevy 0.19.
+[dependencies.bevy]
+version = "0.19.1"
+default-features = false
+features = ["std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log", "bevy_winit", "bevy_window", "bevy_core_pipeline", "bevy_pbr", "bevy_anti_alias", "tonemapping_luts", "png", "zstd_rust", "mouse", "keyboard"]
+
+# No debug information or incremental caches: they take several GB with Bevy.
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
