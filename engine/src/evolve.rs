@@ -111,7 +111,12 @@ pub fn evaluate(cfg: &EvolveConfig, genome: &[f32], world_seed: u32) -> EvalResu
     }
     sim.run(cfg.ticks);
     let m = sim.metrics;
-    let learned = if cfg.learn_in_life { sim.controller.brain().map(|b| b.genome().to_vec()) } else { None };
+    // Learned genes: those of the ant whose own experience earned the most.
+    let learned = if cfg.learn_in_life {
+        sim.controller.as_neural().and_then(|nc| nc.best_ant().map(|a| nc.ant_brains[a].genome().to_vec()))
+    } else {
+        None
+    };
     EvalResult {
         fitness: score(&m, &cfg.rewards, n),
         food_delivered: m.food_delivered,

@@ -22,6 +22,10 @@ pub trait Controller {
     fn brain(&self) -> Option<&Brain> {
         None
     }
+    /// Ant `a`'s own brain, if each ant has one.
+    fn ant_brain(&self, _a: usize) -> Option<&Brain> {
+        None
+    }
     fn as_neural(&mut self) -> Option<&mut NeuralController> {
         None
     }

@@ -67,14 +67,57 @@ pub unsafe extern "C" fn sim_learning_stats(h: *mut Simulation) -> *const f64 {
     })
 }
 
-/// The colony brain's current genes (GENOME_LEN f32), or null without a neural brain.
+/// Genes (GENOME_LEN f32) of the sandbox's best ant: the one that earned the most reward with
+/// learning on, else the founding brain. Null without neural brains.
 ///
 /// # Safety
 /// `h` must be a live simulation. Valid until the next step.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_genome(h: *mut Simulation) -> *const f32 {
-    let s = unsafe { &*h };
-    s.controller.brain().map_or(core::ptr::null(), |b| b.genome().as_ptr())
+    let s = unsafe { &mut *h };
+    let Some(nc) = s.controller.as_neural() else { return core::ptr::null() };
+    match nc.best_ant() {
+        Some(a) if nc.learner.is_some() => nc.ant_brains[a].genome().as_ptr(),
+        _ => nc.brain.genome().as_ptr(),
+    }
+}
+
+/// Ant `ant`'s own brain: its expanded weights (EXPANDED_LEN f32, the layout in brain.rs), or null.
+///
+/// # Safety
+/// `h` must be a live simulation. Valid until the next step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ant_weights(h: *mut Simulation, ant: u32) -> *const f32 {
+    unsafe { &*h }.controller.ant_brain(ant as usize).map_or(core::ptr::null(), |b| b.weights().as_ptr())
+}
+
+/// [how far ant `ant`'s genes are from the founding brain (root mean square), its reward since
+/// learning started]. Zeros without neural brains.
+///
+/// # Safety
+/// `h` must be a live simulation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ant_brain_stats(h: *mut Simulation, ant: u32) -> *const f64 {
+    let s = unsafe { &mut *h };
+    let a = ant as usize;
+    let v = match s.controller.as_neural() {
+        Some(nc) if a < nc.ant_brains.len() => {
+            let (g, f) = (nc.ant_brains[a].genome(), nc.brain.genome());
+            let n = crate::brain::LEARNABLE;
+            let d = (g[..n].iter().zip(&f[..n]).map(|(x, y)| f64::from(x - y).powi(2)).sum::<f64>() / n as f64).sqrt();
+            let r = nc.learner.as_ref().and_then(|l| l.ant_total.get(a).copied()).unwrap_or(0.0);
+            [d, r]
+        }
+        _ => [0.0, 0.0],
+    };
+    ANT_STATS.with(|b| {
+        *b.borrow_mut() = v;
+        b.borrow().as_ptr()
+    })
+}
+
+thread_local! {
+    static ANT_STATS: RefCell<[f64; 2]> = const { RefCell::new([0.0; 2]) };
 }
 
 // ---------- supervised pretraining ----------

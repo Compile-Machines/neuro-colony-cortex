@@ -131,9 +131,16 @@ fn learning_during_life_is_deterministic() {
         let n = sim.ants.count;
         sim.controller.as_neural().unwrap().learner = Some(OnlineLearner::new(n, Rewards::foraging(), RlParams::default()));
         sim.run(500);
-        (sim.state_hash(), sim.controller.brain().unwrap().genome().to_vec())
+        let nc = sim.controller.as_neural().unwrap();
+        let born: Vec<Vec<f32>> = (0..n).map(|i| cortex_engine::brain::individual(&nc.brain, i).genome().to_vec()).collect();
+        let now: Vec<Vec<f32>> = nc.ant_brains.iter().map(|b| b.genome().to_vec()).collect();
+        (sim.state_hash(), now, born)
     };
     let a = run();
     assert_eq!(a, run());
-    assert_ne!(a.1, g, "weights changed while living");
+    // Each ant has its own brain: they differ from each other, and learning changed some of them.
+    assert_ne!(a.2[0], a.2[1], "ants are individuals");
+    let changed = a.1.iter().zip(&a.2).filter(|(x, y)| x != y).count();
+    assert!(changed > 0, "learning changed some brains");
+    let _ = g;
 }

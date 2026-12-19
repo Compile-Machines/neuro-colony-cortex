@@ -129,8 +129,10 @@ pub struct OnlineLearner {
     pub ant_reward: Vec<f32>,
     scratch: Vec<f32>,
     grad: Vec<f32>,
-    /// Genes when learning started (what `anchor` pulls toward); set on the first update.
+    /// Each ant's genes when learning started (what `anchor` pulls toward), count * LEARNABLE.
     start: Vec<f32>,
+    /// Reward each ant has earned since learning started.
+    pub ant_total: Vec<f64>,
     pub stats: RlStats,
 }
 
@@ -146,6 +148,7 @@ impl OnlineLearner {
             scratch: vec![0.0; EXPANDED_LEN],
             grad: vec![0.0; LEARNABLE],
             start: Vec::new(),
+            ant_total: vec![0.0; ant_count],
             stats: RlStats::default(),
         }
     }
@@ -190,62 +193,75 @@ impl OnlineLearner {
         fold(s, e);
     }
 
-    /// After ants act: turn their events into rewards and nudge the shared brain.
-    pub fn apply(&mut self, ants: &Ants, brain: &mut Brain) {
-        if self.start.is_empty() {
-            self.start = brain.genome()[..LEARNABLE].to_vec();
+    /// The ant with the most reward earned since learning started.
+    pub fn best_ant(&self) -> usize {
+        let mut best = 0;
+        for (a, &t) in self.ant_total.iter().enumerate() {
+            if t > self.ant_total[best] {
+                best = a;
+            }
         }
-        self.grad.fill(0.0);
-        let mut n = 0u32;
+        best
+    }
+
+    /// After ants act: turn each ant's events into its reward and nudge that ant's own brain.
+    /// An ant learns only from what happened to itself.
+    pub fn apply(&mut self, ants: &Ants, brains: &mut [Brain]) {
+        let n = ants.count.min(self.baseline.len()).min(brains.len());
+        if self.start.len() < n * LEARNABLE {
+            for b in &brains[self.start.len() / LEARNABLE..n] {
+                self.start.extend_from_slice(&b.genome()[..LEARNABLE]);
+            }
+        }
         let mut tick_reward = 0.0f32;
-        let beta = self.params.baseline_rate;
-        for a in 0..ants.count.min(self.baseline.len()) {
+        let (beta, rate, pull, cap) = (self.params.baseline_rate, self.params.rate, self.params.anchor, self.params.max_step);
+        let (mut moved, mut updated, mut last) = (0.0f64, 0u32, 0.0f32);
+        for a in 0..n {
             if ants.alive[a] == 0 {
                 self.ant_reward[a] = 0.0;
                 continue;
             }
-            n += 1;
             let r = Rewards::score(&self.weights, ants.events[a]);
             self.ant_reward[a] = r;
+            self.ant_total[a] += f64::from(r);
             tick_reward += r;
             let adv = r - self.baseline[a];
             self.baseline[a] += beta * (r - self.baseline[a]);
-            if adv != 0.0 {
-                let e = &self.elig[a * LEARNABLE..(a + 1) * LEARNABLE];
-                for (g, &v) in self.grad.iter_mut().zip(e) {
-                    *g += adv * v;
+            if adv == 0.0 {
+                continue;
+            }
+            let e = &self.elig[a * LEARNABLE..(a + 1) * LEARNABLE];
+            let mut norm = 0.0f32;
+            for (g, &v) in self.grad.iter_mut().zip(e) {
+                *g = rate * adv * v;
+                norm += *g * *g;
+            }
+            let mut norm = norm.sqrt();
+            if norm > cap {
+                let c = cap / norm;
+                for g in &mut self.grad {
+                    *g *= c;
                 }
+                norm = cap;
+            }
+            if norm > 0.0 {
+                let (grad, start) = (&self.grad, &self.start[a * LEARNABLE..(a + 1) * LEARNABLE]);
+                brains[a].update_genome(|genes| {
+                    for ((w, d), s) in genes[..LEARNABLE].iter_mut().zip(grad).zip(start) {
+                        *w += d - pull * (*w - s);
+                    }
+                });
+                updated += 1;
+                moved += f64::from(norm);
+                last = norm;
             }
         }
         self.stats.tick_reward = tick_reward;
         self.stats.total_reward += f64::from(tick_reward);
-        if n == 0 {
-            return;
+        if updated > 0 {
+            self.stats.updates += u64::from(updated);
+            self.stats.travelled += moved / n.max(1) as f64;
+            self.stats.last_step = last;
         }
-        let k = self.params.rate / n as f32;
-        let mut norm = 0.0f32;
-        for g in &mut self.grad {
-            *g *= k;
-            norm += *g * *g;
-        }
-        let mut norm = norm.sqrt();
-        if norm > self.params.max_step {
-            let c = self.params.max_step / norm;
-            for g in &mut self.grad {
-                *g *= c;
-            }
-            norm = self.params.max_step;
-        }
-        if norm > 0.0 {
-            let (grad, start, pull) = (&self.grad, &self.start, self.params.anchor);
-            brain.update_genome(|genes| {
-                for ((w, d), s) in genes[..LEARNABLE].iter_mut().zip(grad).zip(start) {
-                    *w += d - pull * (*w - s);
-                }
-            });
-            self.stats.updates += 1;
-            self.stats.travelled += f64::from(norm);
-        }
-        self.stats.last_step = norm;
     }
 }
