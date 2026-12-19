@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 
-use crate::ants::{Ants, Metrics, act_all, build_occupancy, sense_all};
+use crate::ants::{Ants, Metrics, act_all, build_occupancy, sense_all, sense_events};
 use crate::brain::{Brain, NeuralController};
 use crate::colony::Colony;
 use crate::controller::{Controller, RandomController};
@@ -171,6 +171,7 @@ impl Simulation {
         if let Some(l) = &self.life {
             l.sense(&mut self.ants);
         }
+        sense_events(&mut self.ants);
         // One decision pass for the whole colony, above and below ground, each ant with its own brain.
         ctrl.compute(&mut self.ants, &mut self.rng);
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);

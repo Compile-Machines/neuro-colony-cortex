@@ -23,6 +23,8 @@
   /* Neuron groups and chart series (same hues as the brain view) */
   --color-data-sense: #9ec28a;
   --color-data-memory: #c99ab5;
+  --color-data-assoc: #a79be0;
+  --color-data-grown: #f4efe6;
   --color-data-action: #e3b25b;
   --color-data-second: #8d867c;
 

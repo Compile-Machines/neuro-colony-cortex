@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BRAIN_LAYOUT } from '../engine/engine';
+import { BRAIN_LAYOUT, isGrown } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import type { LiveFrame } from '../workers/protocol';
 
 /**
  * The colony as one brain, in 3D.
  *
- * Every ant is a small cluster of its own 50 neurons: 22 sense (blue), 20
- * hidden memory (violet), 7 action (gold) and its colony neuron (job colour).
+ * Every ant is a small cluster of its own neurons: 30 senses (green), 20 memory
+ * (pink), 8 to 24 association (violet; ants grow them), 7 actions (gold) and its
+ * colony neuron (job colour).
  *
  * Layout is topographic, like the body maps found in real brains: the colony
  * map is warped onto a two-lobed brain shape, so each ant's cluster sits where
@@ -26,7 +27,7 @@ import type { LiveFrame } from '../workers/protocol';
  *   points don't saturate.
  */
 
-const { nI: N_IN, nH: N_HID, nO: N_OUT } = BRAIN_LAYOUT;
+const { nI: N_IN, nM: N_MEM, nA: N_ASSOC, nH: N_HID, nO: N_OUT } = BRAIN_LAYOUT;
 const PER_ANT = N_IN + N_HID + N_OUT + 1;
 const MAX_LINKS = 12_000;
 const MAX_PULSES = 6_000;
@@ -39,6 +40,7 @@ const TRAIL_STEP = 0.04;
 
 const COL_IN = new THREE.Color(0x9ec28a);
 const COL_HID = new THREE.Color(0xc99ab5);
+const COL_ASSOC = new THREE.Color(0xa79be0);
 const COL_OUT = new THREE.Color(0xe3b25b);
 const JOB = JOB_COLORS.map((c) => new THREE.Color(c));
 const DIM = 0.04;
@@ -290,7 +292,8 @@ export class Brain3D {
     // Cluster layout: inputs on an outer shell, hidden in the middle, outputs near the core.
     const local: THREE.Vector3[] = [];
     shell(N_IN, CLUSTER_R, local, 0.3);
-    shell(N_HID, CLUSTER_R * 0.62, local, 1.1);
+    shell(N_MEM, CLUSTER_R * 0.7, local, 1.1);
+    shell(N_ASSOC, CLUSTER_R * 0.5, local, 1.6);
     shell(N_OUT, CLUSTER_R * 0.3, local, 2.0);
     local.push(new THREE.Vector3());
     this.offsets = new Float32Array(count * PER_ANT * 3);
@@ -391,7 +394,12 @@ export class Brain3D {
         continue;
       }
       for (let k = 0; k < N_IN; k++) set(o + k, COL_IN, Math.abs(f.antInputs[a * N_IN + k]));
-      for (let k = 0; k < N_HID; k++) set(o + N_IN + k, COL_HID, Math.abs(f.antHidden[a * N_HID + k]));
+      for (let k = 0; k < N_MEM; k++) set(o + N_IN + k, COL_HID, Math.abs(f.antHidden[a * N_HID + k]));
+      for (let k = N_MEM; k < N_HID; k++) {
+        const v = f.antHidden[a * N_HID + k], i = o + N_IN + k;
+        if (isGrown(v)) set(i, COL_ASSOC, Math.abs(v));
+        else ca.fill(0, i * 3, i * 3 + 3);
+      }
       for (let k = 0; k < N_OUT; k++) {
         const v = f.antOutputs[a * N_OUT + k];
         // turn is -1..1; other actions only act above 0.5, so show how far past neutral they are.

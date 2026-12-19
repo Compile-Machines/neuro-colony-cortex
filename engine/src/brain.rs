@@ -1,23 +1,33 @@
 //! The ant brain: a small recurrent neural network, written from scratch.
 //!
-//!   22 inputs -> 20 hidden neurons with short-term memory -> 7 outputs
+//!   30 senses -> 20 memory neurons -> 8 to 24 association neurons -> 7 actions
+//!                        (memory neurons also drive the actions directly)
 //!
-//! Each hidden neuron keeps part of its previous value (a leaky memory):
+//! Each memory neuron keeps part of its previous value (a leaky memory):
 //!   h = (1 - tau) * h_prev + tau * tanh(W_in . x + W_rec . h_prev + b)
-//! A small tau means a long memory. All ants in a colony share one set of
+//! A small tau means a long memory. Association neurons, the second hidden layer, combine what the
+//! memory neurons hold: c = tanh(W_a . h + b_a).
+//!
+//! The second layer grows. A brain is born with BORN_PAIRS left/right pairs of association neurons
+//! and has room for PAIRS. `grow` adds a pair: while an ant learns (learning.rs) or as a mutation
+//! (evolve.rs). A new pair listens but has no say at first (its output weights are zero), so
+//! growing never changes what an ant already does; learning then gives it a role. Which pairs
+//! exist is part of the genome, so a saved brain keeps them.
+//!
+//! All ants in a colony share one set of
 //! weights (one genome); each ant has its own hidden state.
 //!
 //! The genome also holds four colony-neuron parameters (see colony.rs), so
 //! evolution can tune how ants signal each other.
 //!
-//! Bilateral, like an insect brain: hidden neurons 0..10 are the left half and
-//! 10..20 the right half, wired as mirror images. The genome stores only the
+//! Bilateral, like an insect brain: the first half of each hidden layer is the left side and
+//! the second half the right side, wired as mirror images. The genome stores only the
 //! left half; the right half is its reflection (left senses <-> right senses).
 //! Turning is driven by left minus right, so a brain that senses the same on
 //! both sides walks straight on average: there is no built-in turn bias, and
 //! steering has to come from what the ant senses (or from neural noise).
 
-use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS};
+use crate::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS};
 use std::sync::OnceLock;
 
 use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
@@ -25,36 +35,62 @@ use crate::controller::Controller;
 use crate::learning::OnlineLearner;
 use crate::rng::Rng;
 
-/// Hidden neurons per side.
-pub const HALF: usize = N_HIDDEN / 2;
+/// Memory neurons per side.
+pub const HALF: usize = N_MEMORY / 2;
+/// Most association neurons per side (each with its mirror image: a pair).
+pub const PAIRS: usize = N_ASSOC / 2;
+/// Pairs of association neurons a new brain starts with.
+pub const BORN_PAIRS: usize = 4;
 const TURN: usize = 0;
 
 // Genome layout (left half only).
 const G_W_IN: usize = 0;
 const G_W_REC: usize = G_W_IN + HALF * N_INPUTS;
-const G_B_H: usize = G_W_REC + HALF * N_HIDDEN;
+const G_B_H: usize = G_W_REC + HALF * N_MEMORY;
 const G_TAU: usize = G_B_H + HALF;
 const G_W_OUT: usize = G_TAU + HALF;
 /// Output biases for every output except turn (a turn bias would break the symmetry).
 const G_B_OUT: usize = G_W_OUT + N_OUTPUTS * HALF;
+/// Association pairs: what each hears from memory (a row per pair), its bias, its say in each
+/// action (a row per pair), and whether the pair exists (above 0).
+const G_A_IN: usize = G_B_OUT + N_OUTPUTS - 1;
+const G_A_B: usize = G_A_IN + PAIRS * N_MEMORY;
+const G_A_OUT: usize = G_A_B + PAIRS;
+const G_A_GATE: usize = G_A_OUT + PAIRS * N_OUTPUTS;
 /// Where parts of the genome start, for tools that look inside one.
 pub mod gene {
     pub const W_REC: usize = super::G_W_REC;
     pub const W_OUT: usize = super::G_W_OUT;
     pub const B_OUT: usize = super::G_B_OUT;
+    pub const A_IN: usize = super::G_A_IN;
+    pub const A_OUT: usize = super::G_A_OUT;
+    pub const A_GATE: usize = super::G_A_GATE;
+}
+
+/// The learnable genes of association pair `p` (all but the one that says it exists).
+pub fn pair_genes(p: usize) -> impl Iterator<Item = usize> {
+    (G_A_IN + p * N_MEMORY..G_A_IN + (p + 1) * N_MEMORY)
+        .chain([G_A_B + p])
+        .chain(G_A_OUT + p * N_OUTPUTS..G_A_OUT + (p + 1) * N_OUTPUTS)
 }
 /// Offset of the 4 colony-neuron parameters.
-pub const COLONY: usize = G_B_OUT + N_OUTPUTS - 1;
+pub const COLONY: usize = G_A_GATE + PAIRS;
 pub const GENOME_LEN: usize = COLONY + 4;
 
 // Expanded (full, both halves) weight layout used by the forward pass and by learning.
 pub const W_IN: usize = 0;
-pub const W_REC: usize = W_IN + N_HIDDEN * N_INPUTS;
-pub const B_H: usize = W_REC + N_HIDDEN * N_HIDDEN;
-pub const TAU: usize = B_H + N_HIDDEN;
-pub const W_OUT: usize = TAU + N_HIDDEN;
-pub const B_OUT: usize = W_OUT + N_OUTPUTS * N_HIDDEN;
-pub const EXPANDED_LEN: usize = B_OUT + N_OUTPUTS;
+pub const W_REC: usize = W_IN + N_MEMORY * N_INPUTS;
+pub const B_H: usize = W_REC + N_MEMORY * N_MEMORY;
+pub const TAU: usize = B_H + N_MEMORY;
+pub const W_OUT: usize = TAU + N_MEMORY;
+pub const B_OUT: usize = W_OUT + N_OUTPUTS * N_MEMORY;
+/// Memory -> association, association biases, association -> actions, and 1 or 0 for each
+/// association neuron: whether this brain has it. Weights of neurons it does not have are 0.
+pub const W_A: usize = B_OUT + N_OUTPUTS;
+pub const B_A: usize = W_A + N_ASSOC * N_MEMORY;
+pub const W_AO: usize = B_A + N_ASSOC;
+pub const GATE: usize = W_AO + N_OUTPUTS * N_ASSOC;
+pub const EXPANDED_LEN: usize = GATE + N_ASSOC;
 
 /// Mirror image of each input: (index it swaps with, sign). Pheromone left <-> right,
 /// and the nest's side direction changes sign; everything else is the same on both sides.
@@ -63,6 +99,7 @@ const MIRROR_IN: [(usize, f32); N_INPUTS] = [
     (7, 1.0), (8, 1.0), (9, 1.0), (10, 1.0), (11, 1.0), (12, 1.0),
     (13, -1.0), (14, 1.0), (15, 1.0), (16, 1.0), (17, 1.0),
     (18, 1.0), (19, 1.0), (21, 1.0), (20, 1.0),
+    (23, 1.0), (22, 1.0), (25, 1.0), (24, 1.0), (27, 1.0), (26, 1.0), (28, 1.0), (29, 1.0),
 ];
 
 #[inline]
@@ -87,10 +124,10 @@ pub fn ties() -> &'static [(usize, f32)] {
                 let (mk, sign) = MIRROR_IN[k];
                 t[W_IN + r * N_INPUTS + mk] = (gene, sign);
             }
-            for k in 0..N_HIDDEN {
-                let gene = G_W_REC + j * N_HIDDEN + k;
-                t[W_REC + j * N_HIDDEN + k] = (gene, 1.0);
-                t[W_REC + r * N_HIDDEN + mirror_hidden(k)] = (gene, 1.0);
+            for k in 0..N_MEMORY {
+                let gene = G_W_REC + j * N_MEMORY + k;
+                t[W_REC + j * N_MEMORY + k] = (gene, 1.0);
+                t[W_REC + r * N_MEMORY + mirror_hidden(k)] = (gene, 1.0);
             }
             t[B_H + j] = (G_B_H + j, 1.0);
             t[B_H + r] = (G_B_H + j, 1.0);
@@ -98,9 +135,26 @@ pub fn ties() -> &'static [(usize, f32)] {
             t[TAU + r] = (G_TAU + j, 1.0);
             for o in 0..N_OUTPUTS {
                 let gene = G_W_OUT + o * HALF + j;
-                t[W_OUT + o * N_HIDDEN + j] = (gene, 1.0);
+                t[W_OUT + o * N_MEMORY + j] = (gene, 1.0);
                 // Turn reads left minus right; every other action reads both sides alike.
-                t[W_OUT + o * N_HIDDEN + r] = (gene, if o == TURN { -1.0 } else { 1.0 });
+                t[W_OUT + o * N_MEMORY + r] = (gene, if o == TURN { -1.0 } else { 1.0 });
+            }
+        }
+        for p in 0..PAIRS {
+            let r = p + PAIRS;
+            for k in 0..N_MEMORY {
+                let gene = G_A_IN + p * N_MEMORY + k;
+                t[W_A + p * N_MEMORY + k] = (gene, 1.0);
+                t[W_A + r * N_MEMORY + mirror_hidden(k)] = (gene, 1.0);
+            }
+            for o in 0..N_OUTPUTS {
+                let gene = G_A_OUT + p * N_OUTPUTS + o;
+                t[W_AO + o * N_ASSOC + p] = (gene, 1.0);
+                t[W_AO + o * N_ASSOC + r] = (gene, if o == TURN { -1.0 } else { 1.0 });
+            }
+            for n in [p, r] {
+                t[B_A + n] = (G_A_B + p, 1.0);
+                t[GATE + n] = (G_A_GATE + p, 1.0);
             }
         }
         for o in 1..N_OUTPUTS {
@@ -115,19 +169,31 @@ fn expand(g: &[f32], e: &mut [f32]) {
     for (w, &(gene, sign)) in e.iter_mut().zip(ties()) {
         *w = if gene == NONE { 0.0 } else { g[gene] * sign };
     }
+    for n in 0..N_ASSOC {
+        let has = e[GATE + n] > 0.0;
+        e[GATE + n] = f32::from(u8::from(has));
+        if !has {
+            e[W_A + n * N_MEMORY..W_A + (n + 1) * N_MEMORY].fill(0.0);
+            e[B_A + n] = 0.0;
+            for o in 0..N_OUTPUTS {
+                e[W_AO + o * N_ASSOC + n] = 0.0;
+            }
+        }
+    }
 }
 
-/// Chain rule through the mirror: a gradient on the full network, summed onto the genes.
+/// Chain rule through the mirror: a gradient on the full network, summed onto the genes
+/// (as many of them as `genome_grad` holds).
 pub fn fold(expanded_grad: &[f32], genome_grad: &mut [f32]) {
     for (&d, &(gene, sign)) in expanded_grad.iter().zip(ties()) {
-        if gene != NONE {
-            genome_grad[gene] += d * sign;
+        if let Some(g) = genome_grad.get_mut(gene) {
+            *g += d * sign;
         }
     }
 }
 
 /// Sizes (inputs, hidden neurons per side, outputs) of brains saved by earlier versions.
-const OLD_SIZES: [(usize, usize, usize); 2] = [(13, 6, 6), (18, 6, 6)];
+const OLD_SIZES: [(usize, usize, usize); 3] = [(13, 6, 6), (18, 6, 6), (22, 10, 7)];
 
 const fn genome_len(n_in: usize, half: usize, n_out: usize) -> usize {
     half * (n_in + 2 * half + 2 + n_out) + n_out - 1 + 4
@@ -145,7 +211,7 @@ pub fn upgrade(g: Vec<f32>) -> Vec<f32> {
     let Some(&(ni, half, no)) = OLD_SIZES.iter().find(|&&(i, h, o)| g.len() == genome_len(i, h, o)) else { return g };
     let mut n = vec![0.0f32; GENOME_LEN];
     let mut rng = Rng::new(7);
-    for v in &mut n[HALF_START * N_INPUTS..G_W_REC] {
+    for v in &mut n[half * N_INPUTS..G_W_REC] {
         *v = rng.normal() as f32 / (N_INPUTS as f32).sqrt();
     }
     let (rec, bh) = (half * ni, half * ni + half * 2 * half);
@@ -155,7 +221,7 @@ pub fn upgrade(g: Vec<f32>) -> Vec<f32> {
         n[G_W_IN + j * N_INPUTS..][..ni].copy_from_slice(&g[j * ni..(j + 1) * ni]);
         for k in 0..2 * half {
             let to = if k < half { k } else { k - half + HALF };
-            n[G_W_REC + j * N_HIDDEN + to] = g[rec + j * 2 * half + k];
+            n[G_W_REC + j * N_MEMORY + to] = g[rec + j * 2 * half + k];
         }
         n[G_B_H + j] = g[bh + j];
         n[G_TAU + j] = g[tau + j];
@@ -164,14 +230,37 @@ pub fn upgrade(g: Vec<f32>) -> Vec<f32> {
         }
     }
     n[G_B_OUT..G_B_OUT + no - 1].copy_from_slice(&g[b_out..b_out + no - 1]);
+    n[G_A_GATE..COLONY].fill(-1.0);
+    for _ in 0..BORN_PAIRS {
+        let listen: Vec<f32> = (0..N_MEMORY).map(|_| rng.normal() as f32).collect();
+        grow(&mut n, &listen, &mut rng);
+    }
     n[COLONY..].copy_from_slice(&g[b_out + no - 1..]);
     n
 }
-/// First of the neurons (per side) that older brains did not have.
-const HALF_START: usize = 6;
 
-/// Genes that learning may change (everything except the colony-neuron settings).
-pub const LEARNABLE: usize = COLONY;
+/// Adds a pair of association neurons to a genome, tuned to the memory activity `memory`: the left
+/// one answers when the memory neurons look like this, the right one when they look like its mirror
+/// image. It starts with no say in any action. Returns the pair, or None when there is no room.
+pub fn grow(g: &mut [f32], memory: &[f32], rng: &mut Rng) -> Option<usize> {
+    let p = (0..PAIRS).find(|&p| !has_pair(g, p))?;
+    let size = memory.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-3);
+    for (w, m) in g[G_A_IN + p * N_MEMORY..][..N_MEMORY].iter_mut().zip(memory) {
+        *w = m / size + rng.normal() as f32 * 0.1;
+    }
+    g[G_A_B + p] = 0.0;
+    g[G_A_OUT + p * N_OUTPUTS..][..N_OUTPUTS].fill(0.0);
+    g[G_A_GATE + p] = 1.0;
+    Some(p)
+}
+
+/// Whether a genome has association pair `p`.
+pub fn has_pair(g: &[f32], p: usize) -> bool {
+    g[G_A_GATE + p] > 0.0
+}
+
+/// Genes that learning may change (all except which neurons exist and the colony-neuron settings).
+pub const LEARNABLE: usize = G_A_GATE;
 
 #[inline]
 pub fn sigmoid(x: f32) -> f32 {
@@ -202,11 +291,17 @@ impl Brain {
         // Small random start: neurons sit in their responsive range instead of saturating, so
         // senses and spontaneous activity both move behaviour. Learning can grow any weight.
         fill(G_W_IN, G_W_REC, 1.0 / (N_INPUTS as f32).sqrt(), rng);
-        fill(G_W_REC, G_B_H, 0.8 / (N_HIDDEN as f32).sqrt(), rng);
+        fill(G_W_REC, G_B_H, 0.8 / (N_MEMORY as f32).sqrt(), rng);
         fill(G_B_H, G_TAU, 0.1, rng);
         fill(G_TAU, G_W_OUT, 1.0, rng);
-        fill(G_W_OUT, G_B_OUT, 1.0 / (N_HIDDEN as f32).sqrt(), rng);
-        fill(G_B_OUT, COLONY, 0.3, rng);
+        fill(G_W_OUT, G_B_OUT, 1.0 / (N_MEMORY as f32).sqrt(), rng);
+        fill(G_B_OUT, G_A_IN, 0.3, rng);
+        fill(G_A_IN, G_A_IN + BORN_PAIRS * N_MEMORY, 1.0 / (N_MEMORY as f32).sqrt(), rng);
+        fill(G_A_B, G_A_B + BORN_PAIRS, 0.1, rng);
+        fill(G_A_OUT, G_A_OUT + BORN_PAIRS * N_OUTPUTS, 0.5 / (N_MEMORY as f32).sqrt(), rng);
+        for p in 0..PAIRS {
+            g[G_A_GATE + p] = if p < BORN_PAIRS { 1.0 } else { -1.0 };
+        }
         // Colony-neuron genes start neutral (mid-range); evolution moves them.
         Self::from_genome(g).expect("finite")
     }
@@ -246,30 +341,70 @@ impl Brain {
         self.forward_noisy(x, hidden, out, &[0.0; N_HIDDEN], &[0.0; N_OUTPUTS]);
     }
 
-    /// One step with spontaneous activity: `noise[j]` is added to memory neuron j's input and
+    /// Grow a pair of association neurons (see the free function `grow`).
+    pub fn grow(&mut self, memory: &[f32], rng: &mut Rng) -> Option<usize> {
+        let p = grow(&mut self.genome, memory, rng)?;
+        expand(&self.genome, &mut self.weights);
+        Some(p)
+    }
+
+    /// Association neurons this brain has (both sides).
+    pub fn assoc_count(&self) -> usize {
+        self.weights[GATE..].iter().filter(|&&v| v > 0.0).count()
+    }
+
+    /// Spontaneous activity for one step: every neuron this brain has gets its own.
+    pub fn draw_noise(&self, rng: &mut Rng, xi: &mut [f32; N_HIDDEN], motor: &mut [f32; N_OUTPUTS]) {
+        for (j, v) in xi.iter_mut().enumerate() {
+            let has = j < N_MEMORY || self.weights[GATE + j - N_MEMORY] > 0.0;
+            *v = if has { noise(rng, NEURAL_NOISE) } else { 0.0 };
+        }
+        for v in motor {
+            *v = noise(rng, MOTOR_NOISE);
+        }
+    }
+
+    /// One step with spontaneous activity: `noise[j]` is added to hidden neuron j's input and
     /// `motor[o]` to action o's input. This noise is also what reinforcement learning explores with.
     pub fn forward_noisy(&self, x: &[f32], hidden: &mut [f32], out: &mut [f32], noise: &[f32], motor: &[f32]) {
         let g = &self.weights;
-        let mut next = [0.0f32; N_HIDDEN];
+        let mut next = [0.0f32; N_MEMORY];
+        let (memory, assoc) = hidden.split_at_mut(N_MEMORY);
         for (j, n) in next.iter_mut().enumerate() {
             let mut z = g[B_H + j] + noise[j];
             let wi = &g[W_IN + j * N_INPUTS..W_IN + (j + 1) * N_INPUTS];
             for k in 0..N_INPUTS {
                 z += wi[k] * x[k];
             }
-            let wr = &g[W_REC + j * N_HIDDEN..W_REC + (j + 1) * N_HIDDEN];
-            for k in 0..N_HIDDEN {
-                z += wr[k] * hidden[k];
+            let wr = &g[W_REC + j * N_MEMORY..W_REC + (j + 1) * N_MEMORY];
+            for k in 0..N_MEMORY {
+                z += wr[k] * memory[k];
             }
             let tau = tau_of(g[TAU + j]);
-            *n = (1.0 - tau) * hidden[j] + tau * libm::tanhf(z);
+            *n = (1.0 - tau) * memory[j] + tau * libm::tanhf(z);
         }
-        hidden.copy_from_slice(&next);
+        memory.copy_from_slice(&next);
+        for (n, c) in assoc.iter_mut().enumerate() {
+            if g[GATE + n] == 0.0 {
+                *c = 0.0;
+                continue;
+            }
+            let mut z = g[B_A + n] + noise[N_MEMORY + n];
+            let wa = &g[W_A + n * N_MEMORY..W_A + (n + 1) * N_MEMORY];
+            for k in 0..N_MEMORY {
+                z += wa[k] * next[k];
+            }
+            *c = libm::tanhf(z);
+        }
         for (o, v) in out.iter_mut().enumerate() {
             let mut z = g[B_OUT + o] + motor[o];
-            let wo = &g[W_OUT + o * N_HIDDEN..W_OUT + (o + 1) * N_HIDDEN];
-            for k in 0..N_HIDDEN {
-                z += wo[k] * hidden[k];
+            let wo = &g[W_OUT + o * N_MEMORY..W_OUT + (o + 1) * N_MEMORY];
+            for k in 0..N_MEMORY {
+                z += wo[k] * next[k];
+            }
+            let wc = &g[W_AO + o * N_ASSOC..W_AO + (o + 1) * N_ASSOC];
+            for k in 0..N_ASSOC {
+                z += wc[k] * assoc[k];
             }
             // turn is -1..1, every other output 0..1
             *v = if o == TURN { libm::tanhf(z) } else { sigmoid(z) };
@@ -393,19 +528,14 @@ impl Controller for NeuralController {
             if ants.alive[a] == 0 {
                 continue;
             }
-            for v in &mut xi {
-                *v = noise(rng, NEURAL_NOISE);
-            }
-            for v in &mut zeta {
-                *v = noise(rng, MOTOR_NOISE);
-            }
+            self.ant_brains[a].draw_noise(rng, &mut xi, &mut zeta);
             let x = &ants.inputs[a * N_INPUTS..(a + 1) * N_INPUTS];
             let h = &mut ants.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
             h_prev.copy_from_slice(h);
             let o = &mut ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS];
             self.ant_brains[a].forward_noisy(x, h, o, &xi, &zeta);
             if let Some(l) = &mut self.learner {
-                l.observe(a, x, &h_prev, h, &xi, &zeta);
+                l.observe(a, self.ant_brains[a].weights(), x, &h_prev, h, &xi, &zeta);
             }
         }
     }

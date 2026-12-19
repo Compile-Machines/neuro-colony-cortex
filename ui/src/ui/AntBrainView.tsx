@@ -9,9 +9,10 @@ export function AntBrainView({ attach, info }: { attach: (v: { draw(f: LiveFrame
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
-  const names = info ? [...info.inputNames, ...Array.from({ length: info.hiddenCount }, (_, k) => (k < info.hiddenCount / 2 ? `memory L${k + 1}` : `memory R${k + 1 - info.hiddenCount / 2}`)), ...info.outputNames] : [];
+  const sided = (kind: string, n: number) => Array.from({ length: n }, (_, k) => (k < n / 2 ? `${kind} L${k + 1}` : `${kind} R${k + 1 - n / 2}`));
+  const names = info ? [...info.inputNames, ...sided('memory', info.memoryCount), ...sided('association', info.assocCount), ...info.outputNames] : [];
 
-  const memoryStart = info?.inputNames.length ?? 0, memoryEnd = memoryStart + (info?.hiddenCount ?? 0);
+  const hiddenStart = info?.inputNames.length ?? 0, hiddenEnd = hiddenStart + (info ? info.memoryCount + info.assocCount : 0);
 
   useEffect(() => {
     const view = new AntBrain3D(canvasRef.current!);
@@ -38,10 +39,10 @@ export function AntBrainView({ attach, info }: { attach: (v: { draw(f: LiveFrame
         taken.push([x, y, w]);
         el.style.transform = `translate(${x}px, ${y}px)`;
       };
-      // Actions first, then senses; memory neurons have no meaning of their own, so only on pointing.
-      for (let i = memoryEnd; i < n; i++) show(i);
-      for (let i = 0; i < memoryStart; i++) show(i);
-      for (let i = memoryStart; i < memoryEnd; i++) {
+      // Actions first, then senses; hidden neurons have no meaning of their own, so only on pointing.
+      for (let i = hiddenEnd; i < n; i++) show(i);
+      for (let i = 0; i < hiddenStart; i++) show(i);
+      for (let i = hiddenStart; i < hiddenEnd; i++) {
         if (i === hover) show(i);
         else (els[i] as HTMLElement).style.visibility = 'hidden';
       }
@@ -53,7 +54,7 @@ export function AntBrainView({ attach, info }: { attach: (v: { draw(f: LiveFrame
       attach(null);
       view.dispose();
     };
-  }, [attach, memoryStart, memoryEnd]);
+  }, [attach, hiddenStart, hiddenEnd]);
 
   return (
     <div ref={boxRef} className="absolute inset-0">
@@ -62,7 +63,7 @@ export function AntBrainView({ attach, info }: { attach: (v: { draw(f: LiveFrame
         {names.map((n, i) => (
           <span
             key={i}
-            className={`invisible absolute top-0 left-0 whitespace-nowrap ${i >= memoryEnd ? 'text-data-action' : ''}`}
+            className={`invisible absolute top-0 left-0 whitespace-nowrap ${i >= hiddenEnd ? 'text-data-action' : ''}`}
             style={{ textShadow: '0 0 3px #0e0d0c, 0 0 3px #0e0d0c' }}
           >
             {n}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
-import { BRAIN_LAYOUT, Tool } from '../engine/engine';
+import { BRAIN_LAYOUT, isGrown, Tool } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import type { FollowMode, Interaction } from '../render3d/World3D';
 import type { LiveFrame, RunRequest, SimSpeed } from '../workers/protocol';
@@ -99,8 +99,8 @@ const DIVIDER = 10, PAD = 8;
 const STRIP = 34;
 const MAX_ANTS = 1000;
 
-/** Colours of the three kinds of neuron, shared by both brain legends. */
-const BRAIN_KEY = [['bg-data-sense', 'Senses'], ['bg-data-memory', 'Memory'], ['bg-data-action', 'Actions']].map(([c, name]) => (
+/** Colours of the kinds of neuron, shared by both brain legends. */
+const BRAIN_KEY = [['bg-data-sense', 'Senses'], ['bg-data-memory', 'Memory'], ['bg-data-assoc', 'Association'], ['bg-data-action', 'Actions']].map(([c, name]) => (
   <li key={name} className="flex items-center gap-1.5"><span className={`size-2 rounded-full ${c}`} />{name}</li>
 ));
 
@@ -263,8 +263,18 @@ export function App() {
     return g ? { genome: Array.from(g), label: s?.controller ?? 'sandbox brain', detail: 'taken from the running sandbox' } : null;
   };
 
-  const alive = s?.stats.antsAlive ?? 0;
-  const neurons = alive * (BRAIN_LAYOUT.nI + BRAIN_LAYOUT.nH + BRAIN_LAYOUT.nO + 1);
+  // Association neurons differ from ant to ant, so count the ones that exist.
+  const neurons = useMemo(() => {
+    const { nI, nM, nH, nO } = BRAIN_LAYOUT;
+    let n = 0;
+    if (s)
+      for (let a = 0; a < s.antAlive.length; a++) {
+        if (!s.antAlive[a]) continue;
+        n += nI + nM + nO + 1;
+        for (let i = a * nH + nM; i < (a + 1) * nH; i++) if (isGrown(s.antHidden[i])) n++;
+      }
+    return n;
+  }, [s]);
 
   return (
     <div
@@ -490,6 +500,7 @@ export function App() {
               <AntBrainView attach={sim.attachAntBrain} info={sim.info} />
               <ul className={`pointer-events-none absolute inset-x-3.5 flex flex-wrap gap-x-3 text-[11px] text-muted ${showColonyBrain ? 'bottom-1.5' : 'bottom-8'}`}>
                 {BRAIN_KEY}
+                <li className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-data-grown" />Grown while learning</li>
                 <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#3f7fc4]" />Wiring</li>
                 <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#ffe3ae]" />Excites now</li>
                 <li className="flex items-center gap-1.5"><span className="h-0.5 w-3 bg-[#f0705c]" />Inhibits now</li>
@@ -516,7 +527,7 @@ export function App() {
               ? ''
               : showAntBrain
                 ? s.antBrain
-                  ? `Its weights differ from the founding brain by ${s.antBrain.drift.toFixed(3)} (RMS)${s.learning.on ? `, reward earned ${s.antBrain.reward.toFixed(1)}` : ''}`
+                  ? `Its weights differ from the founding brain by ${s.antBrain.drift.toFixed(3)} (RMS)${s.learning.on ? `, reward earned ${s.antBrain.reward.toFixed(1)}, ${s.antBrain.grown} neurons grown` : ''}`
                   : ''
                 : brain === 'neural'
                 ? `${neurons.toLocaleString()} neurons, ${s.stats.links} connections, ${s.stats.firing} firing`

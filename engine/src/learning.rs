@@ -10,14 +10,19 @@
 //!   trace   e  <- decay * e + (noise / sd^2) * presynaptic activity
 //!   update  dw  = rate * mean over ants of (reward - that ant's usual reward) * e
 //!
-//! All ants feed one shared brain, so the colony learns from every ant's experience.
+//! Growing: an ant whose rewards keep surprising it has something left to learn. Once the
+//! surprise adds up (and it has earned something at all) it grows a pair of association neurons
+//! tuned to what it was going through at that moment. Each further pair takes more. New neurons
+//! start without a say in its actions and learn faster than old ones.
+//!
 //! Nothing here knows the task: it only sees reward numbers attached to events.
 
 use serde::{Deserialize, Serialize};
 
-use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS, event};
-use crate::brain::{B_H, B_OUT, Brain, EXPANDED_LEN, LEARNABLE, W_IN, W_OUT, W_REC, fold};
+use crate::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS, event};
+use crate::brain::{B_A, B_H, B_OUT, Brain, EXPANDED_LEN, GATE, LEARNABLE, PAIRS, W_A, W_AO, W_IN, W_OUT, W_REC, fold, pair_genes};
 use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
+use crate::rng::{Rng, derive_seed};
 
 /// Reward (or penalty, if negative) for each event, per ant per tick.
 /// Lessons define these; the same numbers drive learning during life and evolution's score.
@@ -111,11 +116,16 @@ pub struct RlParams {
     pub social: f32,
     /// Ticks between social-learning contacts checks.
     pub social_every: u32,
+    /// Surprise (reward that differed from the usual, added up) it takes to grow the first pair of
+    /// neurons; the second takes twice as much, and so on. 0 = brains do not grow.
+    pub grow_at: f32,
+    /// How many times faster than the rest the neurons grown in this life learn.
+    pub young: f32,
 }
 
 impl Default for RlParams {
     fn default() -> Self {
-        Self { rate: 0.001, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01, anchor: 0.002, social: 0.05, social_every: 10 }
+        Self { rate: 0.001, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01, anchor: 0.002, social: 0.05, social_every: 10, grow_at: 15.0, young: 5.0 }
     }
 }
 
@@ -134,6 +144,8 @@ pub struct RlStats {
     pub last_step: f32,
     /// Total distance the weights have moved since learning started (sum of step sizes).
     pub travelled: f64,
+    /// Neurons grown since learning started (both sides counted).
+    pub grown: u64,
 }
 
 pub struct OnlineLearner {
@@ -153,6 +165,10 @@ pub struct OnlineLearner {
     pub ant_total: Vec<f64>,
     /// Each ant's recent success (slow average of its reward).
     success: Vec<f32>,
+    /// Surprise since each ant last grew.
+    surprise: Vec<f32>,
+    /// Pairs each ant grew in its life (bit p = association pair p).
+    grown: Vec<u32>,
     ticks: u32,
     /// Social-learning contacts so far.
     pub contacts: u64,
@@ -171,6 +187,8 @@ impl OnlineLearner {
         self.ant_reward.resize(n, 0.0);
         self.ant_total.resize(n, 0.0);
         self.success.resize(n, 0.0);
+        self.surprise.resize(n, 0.0);
+        self.grown.resize(n, 0);
     }
 
     pub fn new(ant_count: usize, rewards: Rewards, params: RlParams) -> Self {
@@ -186,6 +204,8 @@ impl OnlineLearner {
             start: Vec::new(),
             ant_total: vec![0.0; ant_count],
             success: vec![0.0; ant_count],
+            surprise: vec![0.0; ant_count],
+            grown: vec![0; ant_count],
             ticks: 0,
             contacts: 0,
             stats: RlStats::default(),
@@ -198,6 +218,7 @@ impl OnlineLearner {
         if a < self.baseline.len() {
             self.elig[genes.clone()].fill(0.0);
             (self.baseline[a], self.ant_reward[a], self.ant_total[a], self.success[a]) = (0.0, 0.0, 0.0, 0.0);
+            (self.surprise[a], self.grown[a]) = (0.0, 0);
         }
         if genes.end <= self.start.len() {
             self.start[genes].copy_from_slice(&b.genome()[..LEARNABLE]);
@@ -213,26 +234,43 @@ impl OnlineLearner {
         self.weights = r.weights();
     }
 
-    /// Record how this tick's noise moved ant `a`'s neurons (called right after its forward pass).
-    pub fn observe(&mut self, a: usize, x: &[f32], h_prev: &[f32], h_new: &[f32], xi: &[f32], zeta: &[f32]) {
+    /// Neurons ant `a` grew in its life (both sides counted).
+    pub fn grown_by(&self, a: usize) -> u32 {
+        self.grown.get(a).map_or(0, |g| 2 * g.count_ones())
+    }
+
+    /// Record how this tick's noise moved ant `a`'s neurons (called right after its forward pass
+    /// through the network `w`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe(&mut self, a: usize, w: &[f32], x: &[f32], h_prev: &[f32], h_new: &[f32], xi: &[f32], zeta: &[f32]) {
         let s = &mut self.scratch;
         s.fill(0.0);
         let inv_h = 1.0 / (NEURAL_NOISE * NEURAL_NOISE);
         let inv_m = 1.0 / (MOTOR_NOISE * MOTOR_NOISE);
-        for j in 0..N_HIDDEN {
+        for j in 0..N_MEMORY {
             let n = xi[j] * inv_h;
             for k in 0..N_INPUTS {
                 s[W_IN + j * N_INPUTS + k] = n * x[k];
             }
-            for k in 0..N_HIDDEN {
-                s[W_REC + j * N_HIDDEN + k] = n * h_prev[k];
+            for k in 0..N_MEMORY {
+                s[W_REC + j * N_MEMORY + k] = n * h_prev[k];
             }
             s[B_H + j] = n;
         }
+        for j in (0..N_ASSOC).filter(|j| w[GATE + j] > 0.0) {
+            let n = xi[N_MEMORY + j] * inv_h;
+            for k in 0..N_MEMORY {
+                s[W_A + j * N_MEMORY + k] = n * h_new[k];
+            }
+            s[B_A + j] = n;
+        }
         for o in 0..N_OUTPUTS {
             let n = zeta[o] * inv_m;
-            for k in 0..N_HIDDEN {
-                s[W_OUT + o * N_HIDDEN + k] = n * h_new[k];
+            for k in 0..N_MEMORY {
+                s[W_OUT + o * N_MEMORY + k] = n * h_new[k];
+            }
+            for k in 0..N_ASSOC {
+                s[W_AO + o * N_ASSOC + k] = n * h_new[N_MEMORY + k];
             }
             s[B_OUT + o] = n;
         }
@@ -267,9 +305,17 @@ impl OnlineLearner {
                 pairs.push((a, b));
             }
         }
-        // Read every teacher's weights before anyone changes (order does not matter).
-        let teach: Vec<Vec<f32>> = pairs.iter().map(|&(_, b)| brains[b].genome()[..LEARNABLE].to_vec()).collect();
-        let anchors: Vec<Vec<f32>> = pairs.iter().map(|&(_, b)| self.start[b * LEARNABLE..(b + 1) * LEARNABLE].to_vec()).collect();
+        // Read every teacher's weights before anyone changes (order does not matter). Association
+        // neurons that either ant grew for itself mean different things in each: leave those out.
+        let mut teach: Vec<Vec<f32>> = pairs.iter().map(|&(_, b)| brains[b].genome()[..LEARNABLE].to_vec()).collect();
+        let mut anchors: Vec<Vec<f32>> = pairs.iter().map(|&(_, b)| self.start[b * LEARNABLE..(b + 1) * LEARNABLE].to_vec()).collect();
+        for (k, &(a, b)) in pairs.iter().enumerate() {
+            let own = self.grown[a] | self.grown[b];
+            for i in (0..PAIRS).filter(|p| own & (1 << p) != 0).flat_map(pair_genes) {
+                teach[k][i] = brains[a].genome()[i];
+                anchors[k][i] = self.start[a * LEARNABLE + i];
+            }
+        }
         for (k, &(a, _)) in pairs.iter().enumerate() {
             brains[a].update_genome(|genes| {
                 for (w, t) in genes[..LEARNABLE].iter_mut().zip(&teach[k]) {
@@ -281,6 +327,25 @@ impl OnlineLearner {
             }
         }
         self.contacts += pairs.len() as u64;
+    }
+
+    /// Grow a pair of association neurons in ant `a`'s brain if it has been surprised enough.
+    fn maybe_grow(&mut self, a: usize, ants: &Ants, brain: &mut Brain) {
+        let need = self.params.grow_at * (1 + self.grown[a].count_ones()) as f32;
+        if self.params.grow_at <= 0.0 || self.ant_total[a] <= 0.0 || self.surprise[a] < need {
+            return;
+        }
+        let memory = &ants.hidden[a * N_HIDDEN..a * N_HIDDEN + N_MEMORY];
+        let mut rng = Rng::new(derive_seed(self.ticks, &[61, a as u32]));
+        let Some(p) = brain.grow(memory, &mut rng) else { return };
+        self.surprise[a] = 0.0;
+        self.grown[a] |= 1 << p;
+        self.stats.grown += 2;
+        // Its starting weights are the ones it was born with, and it has no past.
+        for i in pair_genes(p) {
+            self.start[a * LEARNABLE + i] = brain.genome()[i];
+            self.elig[a * LEARNABLE + i] = 0.0;
+        }
     }
 
     /// The ant with the most reward earned since learning started.
@@ -335,6 +400,10 @@ impl OnlineLearner {
                 }
                 norm = cap;
             }
+            let young = self.params.young;
+            for i in (0..PAIRS).filter(|p| self.grown[a] & (1 << p) != 0).flat_map(pair_genes) {
+                self.grad[i] *= young;
+            }
             if norm > 0.0 {
                 let (grad, start) = (&self.grad, &self.start[a * LEARNABLE..(a + 1) * LEARNABLE]);
                 brains[a].update_genome(|genes| {
@@ -345,6 +414,10 @@ impl OnlineLearner {
                 updated += 1;
                 moved += f64::from(norm);
                 last = norm;
+            }
+            if r != 0.0 {
+                self.surprise[a] += adv.abs();
+                self.maybe_grow(a, ants, &mut brains[a]);
             }
         }
         self.ticks += 1;

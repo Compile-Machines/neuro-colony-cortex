@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { BRAIN_LAYOUT, type EngineInfo, type LearningStats } from '../engine/engine';
 import { brainChanges, brainLayoutMatches, buildDigest, pathways, type Snapshot } from './digest';
 
-const { nI, nH, nO } = BRAIN_LAYOUT;
-const H = nH / 2;
-const GENES = H * (nI + nH + 2 + nO) + nO - 1 + 4;
-const W_OUT = H * (nI + nH + 2);
+const { nI, nM, nA, nO } = BRAIN_LAYOUT;
+const H = nM / 2, P = nA / 2;
+const GENES = H * (nI + nM + 2 + nO) + nO - 1 + P * (nM + 1 + nO + 1) + 4;
+const W_OUT = H * (nI + nM + 2);
 const info = {
   genomeLength: GENES,
-  hiddenCount: nH,
-  inputNames: ['pheromone left', 'pheromone center', 'pheromone right', 'food smell', 'nest direction (side)', 'nest direction (ahead)', 'nest distance', 'carrying', 'nearby ants', 'water nearby', 'material nearby', 'wall height ahead', 'colony signal', 'hunger side', 'hunger ahead', 'hunger', 'food smell (nest)', 'food in jaws (nest)', 'own hunger', 'own age', 'obstacle left', 'obstacle right'],
+  memoryCount: nM,
+  assocCount: nA,
+  inputNames: ['pheromone left', 'pheromone center', 'pheromone right', 'food smell', 'nest direction (side)', 'nest direction (ahead)', 'nest distance', 'carrying', 'nearby ants', 'water nearby', 'material nearby', 'wall height ahead', 'colony signal', 'hunger side', 'hunger ahead', 'hunger', 'food smell (nest)', 'food in jaws (nest)', 'own hunger', 'own age', 'obstacle left', 'obstacle right', 'food smell left', 'food smell right', 'ants left', 'ants right', 'material left', 'material right', 'bumped', 'recent food'],
   outputNames: ['turn', 'speed', 'release pheromone', 'pick up', 'drop', 'push', 'eat'],
 } as unknown as EngineInfo;
 
@@ -22,7 +23,7 @@ const genome = (seed: number) => {
   }
   return g;
 };
-const learning = (on: boolean, total = 0, updates = 0, travelled = 0): LearningStats => ({ on, totalReward: total, tickReward: 0, updates, lastStep: 0, travelled });
+const learning = (on: boolean, total = 0, updates = 0, travelled = 0): LearningStats => ({ on, totalReward: total, tickReward: 0, updates, lastStep: 0, travelled, grown: 0 });
 const stats = (o: Record<string, number>) => ({ antsAlive: 100, jobSearching: 80, jobCarrying: 20, jobBuilding: 0, jobResting: 0, ...o });
 
 describe('colony report digest', () => {
@@ -31,9 +32,9 @@ describe('colony report digest', () => {
   it('mirror symmetry: only side senses can steer', () => {
     const p = pathways(genome(3));
     // turn row: centre senses cancel between the halves; left/right pheromone are opposite
-    for (const k of [1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19]) expect(Math.abs(p[k])).toBeLessThan(1e-5);
+    for (const k of [1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 28, 29]) expect(Math.abs(p[k])).toBeLessThan(1e-5);
     expect(p[0]).toBeCloseTo(-p[2], 5);
-    expect(p[20]).toBeCloseTo(-p[21], 5);
+    for (const k of [20, 22, 24, 26]) expect(p[k]).toBeCloseTo(-p[k + 1], 5);
     // other actions: left and right pheromone act alike; the nest side cancels
     for (let o = 1; o < nO; o++) {
       expect(p[o * nI]).toBeCloseTo(p[o * nI + 2], 5);

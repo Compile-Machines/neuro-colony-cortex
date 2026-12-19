@@ -189,3 +189,21 @@ fn hard_worlds_are_hard_but_can_be_crossed() {
     assert_ne!(before, (s.world.food_patches[0].x, s.world.food_patches[0].y));
     assert!(s.world.food.iter().map(|&f| u32::from(f)).sum::<u32>() > 100);
 }
+
+#[test]
+fn single_hidden_layer_brains_do_exactly_what_they_did() {
+    // Recorded from the version with 22 senses and one hidden layer: same genes, same senses.
+    const THEN: [f32; N_OUTPUTS] = [-0.28068924, 0.90229386, 0.6237379, 0.9689465, 0.034964047, 0.14515764, 0.80307466];
+    let mut rng = Rng::new(9);
+    let old: Vec<f32> = (0..520).map(|_| rng.normal() as f32 * 0.4).collect();
+    let b = Brain::from_genome(old).expect("older size accepted");
+    let (mut h, mut o) = ([0.0; N_HIDDEN], [0.0; N_OUTPUTS]);
+    for _ in 0..30 {
+        let mut x = [0.7; N_INPUTS]; // whatever the new senses say
+        for v in &mut x[..22] {
+            *v = rng.next_f32();
+        }
+        b.forward(&x, &mut h, &mut o);
+    }
+    assert_eq!(o, THEN);
+}

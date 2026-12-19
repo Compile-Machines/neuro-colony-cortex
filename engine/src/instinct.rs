@@ -3,18 +3,18 @@
 //! These rules are the "teacher data" that ant networks first learn to imitate. They are
 //! general ant behaviours documented in real ants, nothing task-specific:
 //!   - search: wander, follow pheromone trails (steer toward the stronger antenna) and,
-//!     once on a trail, keep heading away from the nest; turn less when food smells strong
-//!     (klinokinesis) and slow down to pick it up
+//!     once on a trail, keep heading away from the nest; steer toward the antenna that smells
+//!     more food, turn less when food smells strong (klinokinesis) and slow down to pick it up
 //!   - carrying food: head home by path integration (the nest-direction sense), and lay a
 //!     pheromone trail on the way; drop it in the nest
 //!   - carrying building material: put it down (foragers have no use for it)
-//! They read only the same 13 senses the network gets, so everything they do is learnable.
+//! They read only senses the network gets too, so everything they do is learnable.
 //! They know nothing about walls, dams or any lesson: building has to be learned later
 //! from rewards (reinforcement learning and evolution).
 //!
 //! The demonstrator is a fixed rule set, not a learner; it is shown in the UI as such.
 
-use crate::ants::{Ants, N_INPUTS, N_OUTPUTS, out};
+use crate::ants::{Ants, FOOD_SIDES, N_INPUTS, N_OUTPUTS, out};
 use crate::controller::Controller;
 use crate::rng::Rng;
 
@@ -48,7 +48,7 @@ pub fn instinct(x: &[f32]) -> [f32; N_OUTPUTS] {
     } else {
         // Search: follow the trail gradient; on a trail, keep away from the nest.
         let trail = (pc * 4.0).min(1.0);
-        o[out::TURN] = (4.0 * (pr - pl) - 0.6 * side * trail).clamp(-0.95, 0.95);
+        o[out::TURN] = (4.0 * (pr - pl) + 4.0 * (x[FOOD_SIDES + 1] - x[FOOD_SIDES]) - 0.6 * side * trail).clamp(-0.95, 0.95);
         let pick = soft_step(smell - PICK_SMELL, 0.03);
         o[out::PICK_UP] = pick;
         o[out::SPEED] = 1.0 - 0.7 * pick;

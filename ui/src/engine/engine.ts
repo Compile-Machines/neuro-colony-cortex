@@ -56,6 +56,10 @@ export interface RlParams {
   baselineRate: number;
   maxStep: number;
   anchor: number;
+  /** Surprise it takes to grow the first pair of neurons (0 = brains do not grow). */
+  growAt: number;
+  /** How many times faster neurons grown in this life learn. */
+  young: number;
 }
 
 export interface PretrainConfig {
@@ -141,7 +145,9 @@ export interface EngineInfo {
   statFields: string[];
   inputNames: string[];
   outputNames: string[];
-  hiddenCount: number;
+  /** Neurons in the first hidden layer, and room for neurons in the second (which grows). */
+  memoryCount: number;
+  assocCount: number;
   genomeLength: number;
   ticksPerSecond: number;
   minAnts: number;
@@ -170,12 +176,20 @@ const FLOAT_FIELDS = new Set<number>([
   Field.Water, Field.Pheromone, Field.Scent, Field.Elevation, Field.AntX, Field.AntY, Field.AntHeading,
   Field.AntInputs, Field.AntHidden, Field.AntOutputs, Field.ColonyPotential,
 ]);
-/** Where each part of an ant's weights sits (engine/src/brain.rs expanded layout; 22 senses, 20 memory, 7 actions). */
+/**
+ * Where each part of an ant's weights sits (engine/src/brain.rs expanded layout): nI senses, nM
+ * memory neurons, room for nA association neurons, nO actions; nH = both hidden layers. `gate` is
+ * 1 for each association neuron the brain has, 0 for room it has not grown into.
+ */
 export const BRAIN_LAYOUT = (() => {
-  const nI = 22, nH = 20, nO = 7;
-  const wIn = 0, wRec = wIn + nH * nI, bH = wRec + nH * nH, tau = bH + nH, wOut = tau + nH, bOut = wOut + nO * nH;
-  return { nI, nH, nO, wIn, wRec, bH, tau, wOut, bOut, length: bOut + nO };
+  const nI = 30, nM = 20, nA = 24, nO = 7;
+  const wIn = 0, wRec = wIn + nM * nI, bH = wRec + nM * nM, tau = bH + nM, wOut = tau + nM, bOut = wOut + nO * nM;
+  const wA = bOut + nO, bA = wA + nA * nM, wAO = bA + nA, gate = wAO + nO * nA;
+  return { nI, nM, nA, nH: nM + nA, nO, wIn, wRec, bH, tau, wOut, bOut, wA, bA, wAO, gate, length: gate + nA };
 })();
+
+/** Whether a brain has the hidden neuron with this value: room it has not grown into is exactly 0. */
+export const isGrown = (value: number) => value !== 0;
 
 /** Values per ant for per-ant fields (grid fields are width*height). */
 const PER_ANT: Record<number, number> = {
@@ -186,12 +200,15 @@ const PER_ANT: Record<number, number> = {
 
 export interface AntBrain {
   ant: number;
-  /** Expanded weights, BRAIN_LAYOUT. W_IN[j*nI+k] is sense k -> memory j; W_REC[j*nH+k] memory k -> j; W_OUT[o*nH+k] memory k -> action o. */
+  /** Expanded weights, BRAIN_LAYOUT. W_IN[j*nI+k] is sense k -> memory j; W_REC[j*nM+k] memory k -> j; W_OUT[o*nM+k] memory k -> action o;
+   *  W_A[n*nM+k] memory k -> association n; W_AO[o*nA+n] association n -> action o. */
   weights: Float32Array;
   /** Root-mean-square distance of its genes from the founding brain. */
   drift: number;
   /** Reward earned since learning started. */
   reward: number;
+  /** Association neurons it grew while learning. */
+  grown: number;
 }
 
 /** Underground nest arrays (engine/src/ffi_learn.rs ug_field). */
@@ -395,6 +412,8 @@ export interface LearningStats {
   updates: number;
   lastStep: number;
   travelled: number;
+  /** Neurons grown by all ants since learning started. */
+  grown: number;
 }
 
 export class Engine {
@@ -585,8 +604,8 @@ export class Sim {
     const p = this.x.sim_ant_weights(this.h, ant);
     if (!p) return null;
     const weights = new Float32Array(this.x.memory.buffer, p, BRAIN_LAYOUT.length).slice();
-    const st = new Float64Array(this.x.memory.buffer, this.x.sim_ant_brain_stats(this.h, ant), 2);
-    return { ant, weights, drift: st[0], reward: st[1] };
+    const st = new Float64Array(this.x.memory.buffer, this.x.sim_ant_brain_stats(this.h, ant), 3);
+    return { ant, weights, drift: st[0], reward: st[1], grown: st[2] };
   }
 
   /** Whether the queen and larvae live only on food that ants bring them. */
@@ -669,8 +688,8 @@ export class Sim {
   }
 
   learningStats(): LearningStats {
-    const a = new Float64Array(this.x.memory.buffer, this.x.sim_learning_stats(this.h), 6);
-    return { on: a[0] === 1, totalReward: a[1], tickReward: a[2], updates: a[3], lastStep: a[4], travelled: a[5] };
+    const a = new Float64Array(this.x.memory.buffer, this.x.sim_learning_stats(this.h), 7);
+    return { on: a[0] === 1, totalReward: a[1], tickReward: a[2], updates: a[3], lastStep: a[4], travelled: a[5], grown: a[6] };
   }
 
   /** Copy of the colony brain's current genes, or null without a neural brain. */

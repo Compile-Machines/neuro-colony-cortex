@@ -36,8 +36,9 @@ shared with the desktop app.
 
 - **World (left of centre):** 3D or flat map. Drag to orbit, scroll to zoom. Click an ant to
   select it; "Follow ant" gives a chase camera.
-- **Colony brain (right of centre):** every ant is a cluster of its 50 real neurons
-  (22 senses blue, 20 memory violet, 7 actions gold, 1 colony neuron in its job colour).
+- **Colony brain (right of centre):** every ant is a cluster of its real neurons
+  (30 senses green, 20 memory pink, 8 to 24 association violet, 7 actions gold, 1 colony neuron
+  in its job colour).
   Clusters sit where their ants are (a topographic map), so ants that meet are neighbours and
   the links between them are short. Brightness is the real value; a pulse runs along a link
   only when the engine reports a spike crossing it. Click a cluster to select that ant.
@@ -111,7 +112,7 @@ where the gaps are.
 Click an ant (in 3D, Map or Nest). The brain panel shows that ant's own brain as a
 connectome: all its neurons and connections, placed by its wiring (strongly connected neurons sit
 closer). Blue is the wiring; a connection lights up with the signal it carries this tick (its weight
-times the activity feeding it). Point at a neuron to see only its connections. Below it, the whole
+times the activity feeding it). Neurons the ant grew while learning are near white. Point at a neuron to see only its connections. Below it, the whole
 colony brain stays in view with that ant marked and its path drawn. Underneath: how far its weights have drifted
 from the founding brain and the reward it has earned. The Inspector shows every neuron with a
 short history line. "Follow" keeps the camera on it (behind it or from above in 3D, centred in
@@ -119,8 +120,9 @@ Map and Nest), and follows it down into the cutaway when it goes underground. Es
 
 ## Machine learning (all from scratch, no ML libraries)
 
-The ant brain is a small recurrent network (22 senses, 20 memory neurons in mirrored
-left/right halves, 7 actions; brains saved by older versions still load and act the same). Every ant has its own copy: at birth, the founding brain plus
+The ant brain is a small recurrent network with two hidden layers: 30 senses, 20 memory neurons,
+8 association neurons with room to grow to 24, and 7 actions, in mirrored left/right halves.
+(Brains saved by older versions still load and act the same; tested.) Every ant has its own copy: at birth, the founding brain plus
 small random differences (`brain::individual`), so no two ants are wired alike. (32 memory
 neurons were measured and not kept: 2.5 to 3 times slower and worse at imitation for the same
 training.) Three kinds of learning:
@@ -184,8 +186,8 @@ still appear. Nothing leaves the machine.
   - `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data `WorldConfig` (+ presets)
   - `water.rs` height-field water: flows downhill, walls stop it, material slows it, gaps leak
   - `field.rs` trail pheromone and food scent: spread and evaporate
-  - `ants.rs` senses (22 inputs) and actions (7 outputs); `controller.rs` decides outputs
-  - `brain.rs` recurrent ant network (20 memory neurons) from a flat genome
+  - `ants.rs` senses (30 inputs) and actions (7 outputs); `controller.rs` decides outputs
+  - `brain.rs` recurrent ant network (memory layer + growing association layer) from a flat genome
   - `life.rs` hunger, eating, old age; `queen.rs` queen and brood; `underground.rs` the nest
   - `colony.rs` colony brain: each ant is a spiking neuron; encounters make temporary links
   - `edit.rs` sandbox edits (paint, erase, remove ants)

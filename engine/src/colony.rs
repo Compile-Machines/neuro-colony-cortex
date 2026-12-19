@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ants::{Ants, N_HIDDEN};
+use crate::ants::{Ants, N_HIDDEN, N_MEMORY};
 use crate::brain::ColonyParams;
 use crate::world::World;
 
@@ -73,7 +73,7 @@ impl Colony {
             fired: vec![0; ants],
             prev_fired: vec![0; ants],
             refractory: vec![0; ants],
-            prev_hidden: vec![0.0; ants * N_HIDDEN],
+            prev_hidden: vec![0.0; ants * N_MEMORY],
             degree: vec![0; ants],
             links: Vec::new(),
             index: BTreeMap::new(),
@@ -96,7 +96,7 @@ impl Colony {
         self.fired.resize(n, 0);
         self.prev_fired.resize(n, 0);
         self.refractory.resize(n, 0);
-        self.prev_hidden.resize(n * N_HIDDEN, 0.0);
+        self.prev_hidden.resize(n * N_MEMORY, 0.0);
         self.degree.resize(n, 0);
         self.cell_ants.resize(n, 0);
     }
@@ -214,15 +214,16 @@ impl Colony {
                 continue;
             }
             alive += 1;
-            let h = &ants.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
-            let prev = &mut self.prev_hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
+            // The memory layer drives the colony neuron (association neurons differ from ant to ant).
+            let h = &ants.hidden[a * N_HIDDEN..a * N_HIDDEN + N_MEMORY];
+            let prev = &mut self.prev_hidden[a * N_MEMORY..(a + 1) * N_MEMORY];
             let (mut level, mut change) = (0.0f32, 0.0f32);
-            for k in 0..N_HIDDEN {
+            for k in 0..N_MEMORY {
                 level += h[k].abs();
                 change += (h[k] - prev[k]).abs();
             }
             prev.copy_from_slice(h);
-            let activity = (0.25 * level + 2.0 * change) / N_HIDDEN as f32;
+            let activity = (0.25 * level + 2.0 * change) / N_MEMORY as f32;
             let mut v = self.potential[a] * (1.0 - p.leak) + p.self_gain * activity + p.social_gain * social[a];
             if self.refractory[a] > 0 {
                 self.refractory[a] -= 1;
