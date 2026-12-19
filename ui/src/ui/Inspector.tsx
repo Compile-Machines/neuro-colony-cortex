@@ -5,7 +5,7 @@ import { JOB_COLORS } from '../render/worldRenderer';
 import { btnLink } from './controls';
 import type { LiveFrame } from '../workers/protocol';
 
-const CARRY = ['nothing', 'food', 'twig', 'pebble'];
+const CARRY = ['nothing', 'food', 'twig', 'pebble', 'soil'];
 /** Frames of history kept per neuron (about 10 s at the usual frame rate). */
 const HISTORY = 120;
 
@@ -78,7 +78,7 @@ export function Inspector({ frame, ant, info, onClear }: { frame: LiveFrame | nu
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-2 font-medium">
           <span className="inline-block size-3 rounded-full" style={{ background: JOB_COLORS[job] }} />
-          Ant {ant}: {JOB_NAMES[job]}, carrying {CARRY[frame.antCarry[ant]]}
+          Ant {ant}: {frame.underground?.below[ant] ? 'underground' : JOB_NAMES[job]}, carrying {CARRY[frame.antCarry[ant]]}
         </span>
         <button className={btnLink} onClick={onClear}>Clear</button>
       </div>

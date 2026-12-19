@@ -146,3 +146,54 @@ fn learning_during_life_is_deterministic() {
     assert!(changed > 0, "learning changed some brains");
     let _ = g;
 }
+
+#[test]
+fn each_ant_learns_only_from_its_own_experience() {
+    // Learning from contact off: an ant's weights may change only if something happened to that ant.
+    let g = untrained();
+    let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 80, seed: 1, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(g), brain_label: None };
+    let mut sim = Simulation::new(&setup);
+    let n = sim.ants.count;
+    let params = RlParams { social: 0.0, ..RlParams::default() };
+    sim.controller.as_neural().unwrap().learner = Some(OnlineLearner::new(n, Rewards::foraging(), params));
+    let mut happened = vec![false; n];
+    for _ in 0..1500 {
+        sim.step();
+        for a in 0..n {
+            happened[a] |= sim.ants.events[a] != 0;
+        }
+    }
+    let nc = sim.controller.as_neural().unwrap();
+    let (mut changed, mut untouched) = (0, 0);
+    for a in 0..n {
+        let born = cortex_engine::brain::individual(&nc.brain, a);
+        let moved = nc.ant_brains[a].genome() != born.genome();
+        if moved {
+            changed += 1;
+            assert!(happened[a], "ant {a} changed without any experience of its own");
+        } else if !happened[a] {
+            untouched += 1;
+        }
+    }
+    println!("{changed} ants learned from their own experience; {untouched} had none and kept their birth weights");
+    assert!(changed > 0);
+    // Brains stay separate: no two ants share weights.
+    for a in 1..n {
+        assert_ne!(nc.ant_brains[a].genome(), nc.ant_brains[0].genome());
+    }
+}
+
+#[test]
+fn pretrained_ants_dig_and_put_soil_down_on_the_surface() {
+    let (pre, _) = pretrained();
+    let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 200, seed: 1, pheromones_enabled: true, controller: ControllerKind::Neural, genome: Some(pre), brain_label: None };
+    let mut sim = Simulation::new(&setup);
+    sim.set_underground(1, 40);
+    sim.run(3000);
+    let u = sim.underground.as_ref().unwrap();
+    let (loose, held, surface) = u.soil_accounted(&sim.world, &sim.ants);
+    println!("5 min, pretrained network: dug {}, carried up {}, on the surface {surface}, held {held}, loose {loose}, deepest {}", u.stats.pellets_dug, u.stats.pellets_carried_up, u.stats.max_depth);
+    assert_eq!(u.stats.pellets_dug, loose + held + surface);
+    assert!(u.stats.pellets_dug > 50, "they dig");
+    assert!(surface > held, "soil carried up is put down, not held forever");
+}

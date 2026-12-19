@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Carry, Material } from '../engine/constants';
+import { onSurface } from '../render/worldRenderer';
 import { JOB_COLORS, type Layers } from '../render/worldRenderer';
 import { AntEvent } from '../engine/engine';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
@@ -102,6 +103,7 @@ export class World3D {
   private food: THREE.InstancedMesh | null = null;
   private twigs: THREE.InstancedMesh | null = null;
   private pebbles: THREE.InstancedMesh | null = null;
+  private soilHeaps: THREE.InstancedMesh | null = null;
 
   private ants: THREE.InstancedMesh;
   private gaitAttr: THREE.InstancedBufferAttribute;
@@ -135,6 +137,10 @@ export class World3D {
   private selected: number | null = null;
   private follow = false;
   private followMode: FollowMode = 'off';
+  /** The cutaway was opened to follow an ant underground (and closes when it comes up). */
+  private autoCutaway = false;
+  /** Fires when the cutaway opens or closes by itself, so the toolbar can show it. */
+  onCutawayChange: ((on: boolean) => void) | null = null;
   private marker: THREE.Mesh;
   /** The nest underground, shown as a cutaway through the world at the entrance. */
   private nest3d = new Nest3D();
@@ -204,6 +210,7 @@ export class World3D {
     twig.rotateX(Math.PI / 2);
     this.carried[Carry.Twig] = this.instanced(twig, new THREE.MeshStandardMaterial({ color: 0x9a6a3a, roughness: 0.9 }), MAX_ANTS);
     this.carried[Carry.Pebble] = this.instanced(new THREE.DodecahedronGeometry(0.15, 0), new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.8 }), MAX_ANTS);
+    this.carried[Carry.Soil] = this.instanced(new THREE.DodecahedronGeometry(0.11, 0), new THREE.MeshStandardMaterial({ color: 0x8a5f3c, roughness: 1, flatShading: true }), MAX_ANTS);
 
     // Brush outline (paint tools) and selected-ant marker.
     const br = new THREE.RingGeometry(0.92, 1, 48);
@@ -325,6 +332,9 @@ export class World3D {
     const pebGeo = new THREE.DodecahedronGeometry(0.3, 0);
     pebGeo.scale(1, 0.7, 1);
     this.pebbles = this.instanced(pebGeo, new THREE.MeshStandardMaterial({ color: 0xa9adb5, roughness: 0.75, flatShading: true }), n * 3);
+    // Soil piles: one low heap per cell, taller with each pellet put down there.
+    const heapGeo = new THREE.SphereGeometry(0.62, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+    this.soilHeaps = this.instanced(heapGeo, new THREE.MeshStandardMaterial({ color: 0x8c6646, roughness: 1, flatShading: true }), n);
 
     this.buildScenery(W, H);
 
@@ -396,7 +406,7 @@ export class World3D {
   }
 
   private clearStatic(): void {
-    for (const m of [this.food, this.twigs, this.pebbles]) {
+    for (const m of [this.food, this.twigs, this.pebbles, this.soilHeaps]) {
       if (m) { this.scene.remove(m); m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
     }
     this.staticGroup.traverse((o) => {
@@ -417,7 +427,7 @@ export class World3D {
   }
 
   draw(f: LiveFrame, layers: Layers): void {
-    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles) return;
+    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles || !this.soilHeaps) return;
     this.nest3d.update(f.underground);
     const W = this.width, n = W * this.height;
 
@@ -455,7 +465,7 @@ export class World3D {
     }
 
     // Food and building material.
-    let nf = 0, nt = 0, np = 0;
+    let nf = 0, nt = 0, np = 0, ns = 0;
     const t = this.tmp;
     for (let i = 0; i < n; i++) {
       const fc = f.food[i], mc = f.materialCount[i];
@@ -468,6 +478,14 @@ export class World3D {
         t.scale.setScalar(s);
         t.updateMatrix();
         this.food.setMatrixAt(nf++, t.matrix);
+      }
+      if (mc && f.materialType[i] === Material.Soil) {
+        t.position.set(x, g - 0.02, z);
+        t.rotation.set(0, hash01(i, 6) * Math.PI, 0);
+        t.scale.set(0.85 + mc * 0.04, 0.18 + mc * 0.16, 0.85 + mc * 0.04);
+        t.updateMatrix();
+        this.soilHeaps.setMatrixAt(ns++, t.matrix);
+        continue;
       }
       for (let k = 0; k < mc; k++) {
         t.scale.setScalar(1);
@@ -484,7 +502,7 @@ export class World3D {
         }
       }
     }
-    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np]] as const) {
+    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np], [this.soilHeaps, ns]] as const) {
       m.count = c;
       m.instanceMatrix.needsUpdate = true;
     }
@@ -533,6 +551,8 @@ export class World3D {
   setCutaway(on: boolean): void {
     if (on === this.cutaway) return;
     this.cutaway = on;
+    this.autoCutaway = false;
+    this.onCutawayChange?.(on);
     this.nest3d.setVisible(on);
     this.nest3d.update(this.frame?.underground ?? null);
     if (on) {
@@ -587,10 +607,10 @@ export class World3D {
     const alpha = Math.min(1, (performance.now() - this.frameAt) / this.frameGap);
     const t = this.tmp;
     const gait = this.gaitAttr.array as Float32Array;
-    const counts: Record<number, number> = { [Carry.Food]: 0, [Carry.Twig]: 0, [Carry.Pebble]: 0 };
+    const counts: Record<number, number> = { [Carry.Food]: 0, [Carry.Twig]: 0, [Carry.Pebble]: 0, [Carry.Soil]: 0 };
     let visible = 0;
     for (let a = 0; a < this.antCount; a++) {
-      if (!f.antAlive[a]) continue;
+      if (!onSurface(f, a)) continue;
       const x = this.prev.x[a] + (this.cur.x[a] - this.prev.x[a]) * alpha;
       const y = this.prev.y[a] + (this.cur.y[a] - this.prev.y[a]) * alpha;
       let dh = this.cur.h[a] - this.prev.h[a];
@@ -630,9 +650,9 @@ export class World3D {
         m.setMatrixAt(counts[carry]++, t.matrix);
       }
     }
-    // Dead ants (later stages) are hidden by a zero-scale matrix.
+    // Removed ants, and ants down in the nest, are hidden by a zero-scale matrix.
     for (let a = 0; a < visible; a++) {
-      if (!f.antAlive[a]) {
+      if (!onSurface(f, a)) {
         t.scale.setScalar(0);
         t.updateMatrix();
         this.ants.setMatrixAt(a, t.matrix);
@@ -643,7 +663,7 @@ export class World3D {
     this.ants.instanceMatrix.needsUpdate = true;
     this.jobRings.instanceMatrix.needsUpdate = true;
     this.gaitAttr.needsUpdate = true;
-    for (const k of [Carry.Food, Carry.Twig, Carry.Pebble]) {
+    for (const k of [Carry.Food, Carry.Twig, Carry.Pebble, Carry.Soil]) {
       this.carried[k].count = counts[k];
       this.carried[k].instanceMatrix.needsUpdate = true;
     }
@@ -692,7 +712,7 @@ export class World3D {
     if (!f) return null;
     let best: number | null = null, bd = maxDist * maxDist;
     for (let a = 0; a < this.antCount; a++) {
-      if (!f.antAlive[a]) continue;
+      if (!onSurface(f, a)) continue;
       const dx = this.shown.x[a] - x, dy = this.shown.y[a] - y, d = dx * dx + dy * dy;
       if (d < bd) { bd = d; best = a; }
     }
@@ -750,6 +770,27 @@ export class World3D {
     const a = this.selected;
     const f = this.frame;
     if (a === null || !f || a >= this.antCount || !f.antAlive[a]) {
+      this.marker.visible = false;
+      return;
+    }
+    // Following an ant that has gone down the entrance: open the cutaway and follow it in the
+    // cut; close it again when the ant comes back up (if it was opened for this).
+    const below = this.follow && f.underground?.below[a] ? this.nest3d.antPosition(a) : null;
+    if (below) {
+      if (!this.cutaway) {
+        this.setCutaway(true);
+        this.autoCutaway = true;
+      }
+      this.marker.visible = false;
+      this.camera.position.lerp(new THREE.Vector3(below.x, below.y + 1.5, below.z + 9), 0.08);
+      this.controls.target.lerp(below, 0.15);
+      return;
+    }
+    if (this.autoCutaway) {
+      this.autoCutaway = false;
+      this.setCutaway(false);
+    }
+    if (f.underground?.below[a]) {
       this.marker.visible = false;
       return;
     }

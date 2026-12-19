@@ -341,23 +341,23 @@ export function App() {
         <div className="relative min-h-0 overflow-hidden rounded-lg border border-line bg-stage">
           {view === 'nest' ? (
             <>
-              <NestView attach={sim.attachNest} />
+              <NestView attach={sim.attachNest} selected={selected} follow={follow !== 'off'} onSelectAnt={setSelected} />
               {(() => {
-                // Say why the nest might look empty: paused, switched off, or workers that cannot dig yet.
+                // Say why the nest might look empty: paused, switched off, or ants that cannot dig yet.
                 const untrained = brain === 'neural' && !loaded;
                 const busy = training.pretrain.status === 'running';
                 if (running && !untrained && s?.underground) return null;
                 return (
                   <div className="absolute inset-x-3 top-14 mx-auto max-w-sm rounded-lg border border-line bg-surface/95 p-3 text-[13px] shadow-lg">
                     {!s?.underground ? (
-                      <p>The nest is switched off. Choose a number of workers in the Nest underground panel.</p>
+                      <p>The nest is switched off. Choose how many ants fit underground in the Nest underground panel.</p>
                     ) : (
                       <>
-                        {!running && <p className="mb-2">Paused. The workers only dig while the simulation runs.</p>}
+                        {!running && <p className="mb-2">Paused. Ants only walk in and dig while the simulation runs.</p>}
                         {untrained && (
                           <p className="mb-2 text-muted">
-                            These workers have an untrained brain (random weights), so they barely dig and leave most soil lying in the
-                            tunnels. A pretrained brain digs shafts and hauls soil out to the mound.
+                            The ants have untrained brains (random weights), so few find the entrance and those that do barely dig. With
+                            pretrained brains they walk in, dig, and carry soil up to the surface.
                           </p>
                         )}
                         <div className="flex flex-wrap gap-1.5">
@@ -380,7 +380,7 @@ export function App() {
               })()}
             </>
           ) : view === '3d' ? (
-            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} cutaway={cutaway} />
+            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} cutaway={cutaway} onCutaway={setCutaway} />
           ) : (
             <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
           )}
@@ -393,7 +393,7 @@ export function App() {
                 {cutaway ? 'Hide nest' : 'Show nest'}
               </button>
             )}
-            {view !== 'nest' && selected !== null && (
+            {selected !== null && (
               <div className="rounded-md bg-canvas/85">
                 <Segmented
                   label={`Camera for ant ${selected}`}
@@ -410,7 +410,7 @@ export function App() {
           </div>
           {view !== 'map' && (
             <p className="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md bg-canvas/80 px-2 py-1 text-xs text-muted">
-              {view === '3d' ? 'Drag to orbit, scroll to zoom, right-drag to pan' : 'Scroll to zoom, drag to pan, double-click to reset. Hover a worker to see what it is doing'}
+              {view === '3d' ? 'Drag to orbit, scroll to zoom, right-drag to pan' : 'Scroll to zoom, drag to pan, double-click to reset. Hover an ant to see what it is doing, click to select it'}
             </p>
           )}
         </div>

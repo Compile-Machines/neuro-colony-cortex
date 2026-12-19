@@ -10,10 +10,12 @@ interface ViewProps {
   follow: FollowMode;
   /** 3D only: cut the world open at the nest to show it underground. */
   cutaway?: boolean;
+  /** 3D only: the cutaway opened or closed by itself (following an ant underground). */
+  onCutaway?: (on: boolean) => void;
 }
 
 /** 3D view (WebGL): modelled ants, terrain, water and material. */
-export function World3DView({ attach, interaction, events, selected, follow, cutaway = false }: ViewProps) {
+export function World3DView({ attach, interaction, events, selected, follow, cutaway = false, onCutaway }: ViewProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<World3D | null>(null);
@@ -39,6 +41,9 @@ export function World3DView({ attach, interaction, events, selected, follow, cut
   useEffect(() => viewRef.current?.setSelected(selected), [selected]);
   useEffect(() => viewRef.current?.setFollow(follow), [follow]);
   useEffect(() => viewRef.current?.setCutaway(cutaway), [cutaway]);
+  useEffect(() => {
+    if (viewRef.current) viewRef.current.onCutawayChange = onCutaway ?? null;
+  }, [onCutaway]);
 
   return (
     <div ref={boxRef} className="absolute inset-0">

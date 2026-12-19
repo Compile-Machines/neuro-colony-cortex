@@ -4,6 +4,8 @@
  * array views: no copying, no serialisation.
  */
 
+import { Carry } from './constants';
+
 export interface WorldConfig {
   width: number;
   height: number;
@@ -185,30 +187,50 @@ export interface AntBrain {
 }
 
 /** Underground nest arrays (engine/src/ffi_learn.rs ug_field). */
-export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntX: 4, AntY: 5, AntHeading: 6, AntCarrying: 7, AntActivity: 8, AntOutputs: 9 } as const;
+export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntX: 4, AntY: 5, AntHeading: 6, AntCarrying: 7, AntActivity: 8, AntOutputs: 9, AntPresent: 10 } as const;
 /** Soil value of rock (cannot be dug). */
 export const UG_ROCK = 255;
 /** Underground log event kinds (engine/src/underground.rs log). */
-export const UgEvent = { Dug: 0, Dumped: 1, LeftLoose: 2, TookLoose: 3 } as const;
+export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5 } as const;
 
 export interface UndergroundReport {
   width: number;
   height: number;
-  /** Rows above this are open air outside (where the spoil mound sits). */
+  /** Rows above this are open air outside (the surface profile is drawn there). */
   ground: number;
   entranceX: number;
-  workers: number;
-  stats: { pelletsDug: number; pelletsDumped: number; pelletsLeftLoose: number; openCells: number; maxDepth: number };
-  /** Workers per activity, indexed like activityNames. */
+  /** Most ants underground at once. */
+  capacity: number;
+  /** Colony size (all ants, above and below ground). */
+  colony: number;
+  stats: {
+    pelletsDug: number;
+    pelletsCarriedUp: number;
+    pelletsLeftLoose: number;
+    wentDown: number;
+    cameUp: number;
+    undergroundNow: number;
+    openCells: number;
+    maxDepth: number;
+  };
+  /** Where every pellet dug so far is now; the three add up to stats.pelletsDug. */
+  soil: { loose: number; held: number; surface: number };
+  /** Ants underground per activity, indexed like activityNames. */
   activity: number[];
   activityNames: string[];
-  /** Events since the previous report: tick, worker, kind (UgEvent), cell x/y. */
+  /** Events since the previous report: tick, ant (colony id), kind (UgEvent), cell x/y. */
   events: { tick: number; ant: number; kind: number; x: number; y: number }[];
   hash: number;
 }
 
+/** The ants below ground are listed compactly: entry i is colony ant antIds[i]. */
 export interface UndergroundFrame extends UndergroundReport {
-  soil: Uint8Array;
+  /** Ants underground right now (length of the ant arrays below). */
+  workers: number;
+  antIds: Uint32Array;
+  /** Per colony ant (full length): 1 while it is underground. */
+  below: Uint8Array;
+  grid: Uint8Array;
   loose: Uint8Array;
   pheromone: Float32Array;
   mound: Float32Array;
@@ -503,19 +525,33 @@ export class Sim {
     const r = JSON.parse(this.readOut()) as UndergroundReport;
     const buf = this.x.memory.buffer;
     const cells = r.width * r.height;
-    const f32 = (id: number, n: number) => new Float32Array(buf, this.x.sim_ug_ptr(this.h, id), n).slice();
-    const u8 = (id: number, n: number) => new Uint8Array(buf, this.x.sim_ug_ptr(this.h, id), n).slice();
+    const f32 = (id: number, n: number) => new Float32Array(buf, this.x.sim_ug_ptr(this.h, id), n);
+    const u8 = (id: number, n: number) => new Uint8Array(buf, this.x.sim_ug_ptr(this.h, id), n);
+    const n = r.colony;
+    const below = u8(UgField.AntPresent, n).slice();
+    const alive = new Uint8Array(buf, this.x.sim_field_ptr(this.h, Field.AntAlive), n);
+    const ids: number[] = [];
+    for (let a = 0; a < n; a++) if (below[a] && alive[a]) ids.push(a);
+    const pick = <T extends Float32Array | Uint8Array>(src: T, out: T, f: (v: number) => number = (v) => v) => {
+      ids.forEach((a, i) => (out[i] = f(src[a])));
+      return out;
+    };
+    const k = ids.length;
     return {
       ...r,
-      soil: u8(UgField.Soil, cells),
-      loose: u8(UgField.Loose, cells),
-      pheromone: f32(UgField.Pheromone, cells),
-      mound: f32(UgField.Mound, r.width),
-      antX: f32(UgField.AntX, r.workers),
-      antY: f32(UgField.AntY, r.workers),
-      antHeading: f32(UgField.AntHeading, r.workers),
-      antCarry: u8(UgField.AntCarrying, r.workers),
-      antActivity: u8(UgField.AntActivity, r.workers),
+      grid: u8(UgField.Soil, cells).slice(),
+      loose: u8(UgField.Loose, cells).slice(),
+      pheromone: f32(UgField.Pheromone, cells).slice(),
+      mound: f32(UgField.Mound, r.width).slice(),
+      workers: k,
+      antIds: Uint32Array.from(ids),
+      below,
+      antX: pick(f32(UgField.AntX, n), new Float32Array(k)),
+      antY: pick(f32(UgField.AntY, n), new Float32Array(k)),
+      antHeading: pick(f32(UgField.AntHeading, n), new Float32Array(k)),
+      // 1 while holding a soil pellet.
+      antCarry: pick(u8(UgField.AntCarrying, n), new Uint8Array(k), (v) => (v === Carry.Soil ? 1 : 0)),
+      antActivity: pick(u8(UgField.AntActivity, n), new Uint8Array(k)),
     };
   }
 

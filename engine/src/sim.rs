@@ -139,8 +139,16 @@ impl Simulation {
             self.colony.step(&mut self.ants, &p);
         }
         sense_all(&self.world, &mut self.ants, &self.occupancy);
+        if let Some(u) = &mut self.underground {
+            u.sense(&mut self.ants);
+        }
+        // One decision pass for the whole colony, above and below ground, each ant with its own brain.
         ctrl.compute(&mut self.ants, &mut self.rng);
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
+        if let Some(u) = &mut self.underground {
+            u.act(&mut self.ants);
+            u.exchange(&self.world, &mut self.ants);
+        }
         ctrl.learn(&self.ants);
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
         if !self.pheromones_enabled {
@@ -155,23 +163,25 @@ impl Simulation {
         self.metrics.water_evaporated += ws.evaporated;
         self.last_sourced = ws.sourced;
         self.last_drained = ws.drained;
-        if let Some(u) = &mut self.underground {
-            // Nest workers feel the same colony signal as the foragers (its average).
-            let (mut sum, mut n) = (0.0f32, 0u32);
-            for a in 0..self.ants.count {
-                if self.ants.alive[a] != 0 {
-                    sum += self.ants.colony_signal[a];
-                    n += 1;
-                }
-            }
-            u.step(ctrl, if n > 0 { sum / n as f32 } else { 0.0 });
-        }
         self.tick += 1;
     }
 
     /// Switch the underground nest on (fresh, with `workers` nest workers) or off (0).
-    pub fn set_underground(&mut self, seed: u32, workers: usize) {
-        self.underground = (workers > 0).then(|| crate::underground::Underground::new(crate::rng::derive_seed(seed, &[40]), workers));
+    /// Open the nest underground (a fresh one) with room for `capacity` ants at once, or close
+    /// it (0). Closing brings everyone up: ants below climb out at the entrance with what they
+    /// hold, and loose pellets left in the tunnels stay counted in the old nest.
+    pub fn set_underground(&mut self, seed: u32, capacity: usize) {
+        if let (Some(_), Some(nest)) = (&self.underground, self.world.nests.first()) {
+            let (hx, hy) = (nest.x, nest.y);
+            for a in 0..self.ants.count {
+                if self.ants.underground[a] != 0 {
+                    self.ants.underground[a] = 0;
+                    self.ants.x[a] = hx;
+                    self.ants.y[a] = hy;
+                }
+            }
+        }
+        self.underground = (capacity > 0).then(|| crate::underground::Underground::new(crate::rng::derive_seed(seed, &[40]), capacity, self.ants.count));
         if let Some(u) = &mut self.underground {
             u.tick = self.tick;
         }

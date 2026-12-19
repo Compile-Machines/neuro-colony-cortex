@@ -93,7 +93,7 @@ impl Colony {
         self.cell_start.fill(0);
         let cell_of = |a: usize| w.cell_at(ants.x[a], ants.y[a]);
         for a in 0..ants.count {
-            if ants.alive[a] != 0 {
+            if ants.on_surface(a) {
                 if let Some(c) = cell_of(a) {
                     self.cell_start[c + 1] += 1;
                 }
@@ -104,7 +104,7 @@ impl Colony {
         }
         let mut fill = self.cell_start.clone();
         for a in 0..ants.count {
-            if ants.alive[a] != 0 {
+            if ants.on_surface(a) {
                 if let Some(c) = cell_of(a) {
                     self.cell_ants[fill[c] as usize] = a as u16;
                     fill[c] += 1;
@@ -119,7 +119,7 @@ impl Colony {
         let (width, height) = (w.width as i32, w.height as i32);
         let d2max = ENCOUNTER_DIST * ENCOUNTER_DIST;
         for a in 0..ants.count {
-            if ants.alive[a] == 0 {
+            if !ants.on_surface(a) {
                 continue;
             }
             let (x, y) = (ants.x[a], ants.y[a]);

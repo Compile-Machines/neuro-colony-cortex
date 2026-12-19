@@ -30,7 +30,7 @@ function grain(i: number): number {
 /**
  * The nest in 3D: a cutaway through the world at the nest entrance. Everything in front of the
  * cut is hidden (clipping plane); the cut face shows the soil and the real tunnels, the nest
- * workers walk in them as 3D ants, and the spoil mound they built stands on the surface.
+ * workers walk in them as 3D ants, and the soil they carry up lies on the surface as ordinary piles (drawn by World3D).
  * All of it is drawn from the engine's underground state.
  */
 export class Nest3D {
@@ -42,8 +42,6 @@ export class Nest3D {
   private ctx = this.canvas.getContext('2d')!;
   private texture = new THREE.CanvasTexture(this.canvas);
   private img: ImageData | null = null;
-  private mound: THREE.Mesh | null = null;
-  private moundTotal = -1;
   private workers: THREE.InstancedMesh;
   private gait: THREE.InstancedBufferAttribute;
   private pellets: THREE.InstancedMesh;
@@ -83,7 +81,6 @@ export class Nest3D {
     this.face?.geometry.dispose();
     if (this.face) this.group.remove(this.face);
     this.face = null;
-    this.moundTotal = -1;
   }
 
   setVisible(on: boolean): void {
@@ -92,13 +89,25 @@ export class Nest3D {
   }
 
   /** Camera position and target that look straight at the cut face. */
+  private lastFrame: UndergroundFrame | null = null;
+
   viewpoint(): { pos: THREE.Vector3; target: THREE.Vector3 } {
     const d = this.at.depth || 14;
     const target = new THREE.Vector3(this.at.x, this.at.ground - d * 0.35, this.at.z);
     return { target, pos: new THREE.Vector3(this.at.x + 4, this.at.ground + 4, this.at.z + 34) };
   }
 
+  /** Where colony ant `id` is drawn in the cut, while it is underground (else null). */
+  antPosition(id: number): THREE.Vector3 | null {
+    const u = this.lastFrame;
+    if (!u) return null;
+    const i = u.antIds.indexOf(id);
+    if (i < 0) return null;
+    return new THREE.Vector3(this.at.x + (u.antX[i] - u.entranceX) * CS, this.at.ground - (u.antY[i] - u.ground) * CS, this.at.z + 0.12);
+  }
+
   update(u: UndergroundFrame | null): void {
+    this.lastFrame = u;
     if (!u) {
       this.group.visible = false;
       return;
@@ -108,7 +117,6 @@ export class Nest3D {
     const right = Math.max(this.at.right, this.at.x + (u.width - u.entranceX) * CS);
     const depth = (u.height - u.ground) * CS;
     if (!this.face || left !== this.at.left || depth !== this.at.depth) this.buildFace(left, right, depth);
-    this.updateMound(u);
     if (!this.on) return;
     this.paint(u);
     this.updateWorkers(u);
@@ -177,7 +185,7 @@ export class Nest3D {
     const x0 = (this.at.x - u.entranceX * CS - this.at.left) * PX, y0 = ABOVE * PX;
     for (let y = u.ground; y < u.height; y++) {
       for (let x = 0; x < u.width; x++) {
-        const i = y * u.width + x, s = u.soil[i];
+        const i = y * u.width + x, s = u.grid[i];
         let c: number[];
         if (s === 0) {
           const p = u.pheromone[i], a = Math.min(0.55, p / (p + 3));
@@ -201,40 +209,6 @@ export class Nest3D {
     }
     this.ctx.putImageData(this.img, 0, 0);
     this.texture.needsUpdate = true;
-  }
-
-  /** The spoil mound on the surface, turned around the entrance from its cross-section. */
-  private updateMound(u: UndergroundFrame): void {
-    let total = 0;
-    for (const m of u.mound) total += m;
-    if (Math.abs(total - this.moundTotal) < 3 && this.mound) return;
-    this.moundTotal = total;
-    if (this.mound) {
-      this.group.parent?.remove(this.mound);
-      this.mound.geometry.dispose();
-      this.mound = null;
-    }
-    if (total < 1) return;
-    const pts: THREE.Vector2[] = [new THREE.Vector2(0.95, 0)];
-    const ex = u.entranceX;
-    for (let r = 1; r < u.width / 2; r++) {
-      const l = u.mound[ex - 1 - r] ?? 0, rr = u.mound[ex + r] ?? 0;
-      const hgt = ((l + rr) / 2 / 3) * CS;
-      pts.push(new THREE.Vector2(0.95 + r * CS, hgt));
-      if (hgt <= 0 && r > 2) break;
-    }
-    const geo = new THREE.LatheGeometry(pts, 40);
-    this.mound = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x8c6848, roughness: 1, side: THREE.DoubleSide }));
-    this.mound.position.set(this.at.x, this.at.ground + 0.02, this.at.z);
-    this.mound.castShadow = this.mound.receiveShadow = true;
-    // The mound is part of the surface: it stays visible with or without the cutaway.
-    this.mound.userData.surface = true;
-    this.group.parent?.add(this.mound);
-  }
-
-  /** The surface mound mesh (so the world can clip it with the rest of the surface). */
-  moundMesh(): THREE.Mesh | null {
-    return this.mound;
   }
 
   private updateWorkers(u: UndergroundFrame): void {
@@ -271,7 +245,6 @@ export class Nest3D {
 
   dispose(): void {
     this.face?.geometry.dispose();
-    this.mound?.geometry.dispose();
     this.texture.dispose();
     this.workers.geometry.dispose();
     this.pellets.geometry.dispose();

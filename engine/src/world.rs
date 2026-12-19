@@ -110,6 +110,40 @@ pub fn permeability(wall: &[u8], material_type: &[u8], material_count: &[u8], i:
     if c == 0 { 1.0 } else { PERMEABILITY[material_type[i] as usize][c.min(3)] }
 }
 
+/// Let soil just dropped on cell `c` slide downhill while it stands more than SOIL_REPOSE
+/// pellets above a neighbouring cell (physics: loose soil cannot hold a steeper slope).
+/// It never slides into walls, the nest, or onto other materials. Deterministic.
+pub fn settle_soil(w: &mut World, mut c: usize) {
+    use crate::constants::{SOIL_REPOSE, material, max_stack};
+    for _ in 0..16 {
+        let (x, y) = ((c % w.width) as i32, (c / w.width) as i32);
+        let here = w.material_count[c];
+        let mut best: Option<(usize, u8)> = None;
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= w.width as i32 || ny >= w.height as i32 {
+                continue;
+            }
+            let n = ny as usize * w.width + nx as usize;
+            let k = w.material_count[n];
+            if w.wall[n] != 0 || w.nest[n] != 0 || (k != 0 && w.material_type[n] != material::SOIL) || k >= max_stack(material::SOIL) {
+                continue;
+            }
+            if here > k + SOIL_REPOSE && best.is_none_or(|(_, b)| k < b) {
+                best = Some((n, k));
+            }
+        }
+        let Some((n, _)) = best else { return };
+        w.material_count[c] -= 1;
+        if w.material_count[c] == 0 {
+            w.material_type[c] = material::NONE;
+        }
+        w.material_type[n] = material::SOIL;
+        w.material_count[n] += 1;
+        c = n;
+    }
+}
+
 pub fn sum(a: &[f32]) -> f64 {
     a.iter().map(|&v| f64::from(v)).sum()
 }

@@ -217,12 +217,12 @@ impl OnlineLearner {
         let mix = self.params.social;
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         for a in 0..n {
-            if ants.alive[a] == 0 {
+            if !ants.on_surface(a) {
                 continue;
             }
             let mut best: Option<usize> = None;
             for b in 0..n {
-                if b == a || ants.alive[b] == 0 || self.success[b] <= self.success[a] {
+                if b == a || !ants.on_surface(b) || self.success[b] <= self.success[a] {
                     continue;
                 }
                 let (dx, dy) = (ants.x[b] - ants.x[a], ants.y[b] - ants.y[a]);
