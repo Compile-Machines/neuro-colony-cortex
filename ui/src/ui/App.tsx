@@ -5,7 +5,7 @@ import { JOB_COLORS } from '../render/worldRenderer';
 import type { FollowMode, Interaction } from '../render3d/World3D';
 import type { LiveFrame, RunRequest, SimSpeed } from '../workers/protocol';
 import { BrainView } from './BrainView';
-import { btn, btnLink, btnPrimary, FieldLabel, Listbox, Panel, Row, Segmented, Toggle } from './controls';
+import { btn, btnLink, btnPrimary, FieldLabel, FoldArrow, Listbox, Panel, Row, Segmented, SidePanel, Toggle, useFolded } from './controls';
 import { Inspector } from './Inspector';
 import { LearningPanel } from './LearningPanel';
 import { ReportPanel } from './ReportPanel';
@@ -87,6 +87,8 @@ const MIN_ANTS = 50;
 const LEFT_MIN = 180, LEFT_MAX = 520, RIGHT_MIN = 260, RIGHT_MAX = 700;
 /** Width of a divider column, and the page padding (p-2). */
 const DIVIDER = 10, PAD = 8;
+/** Width of a side panel that is folded away. */
+const STRIP = 34;
 const MAX_ANTS = 1000;
 const MINDS_DEFAULT = true;
 
@@ -140,6 +142,10 @@ export function App() {
       localStorage.setItem('layout', JSON.stringify(next));
       return next;
     });
+
+  const [leftFolded, setLeftFolded] = useFolded('left panel');
+  const [rightFolded, setRightFolded] = useFolded('right panel');
+  const [barFolded, setBarFolded] = useFolded('bottom bar');
 
   const setup = (kind = brain, b = loaded): RunRequest => ({
     presetId: preset,
@@ -254,7 +260,7 @@ export function App() {
   return (
     <div
       className="grid h-full grid-rows-[auto_1fr_auto] gap-y-2 p-2"
-      style={{ gridTemplateColumns: `${layout.left}px ${DIVIDER}px minmax(0, 1fr) ${DIVIDER}px ${layout.right}px` }}
+      style={{ gridTemplateColumns: `${leftFolded ? STRIP : layout.left}px ${DIVIDER}px minmax(0, 1fr) ${DIVIDER}px ${rightFolded ? STRIP : layout.right}px` }}
     >
       {/* Top: name and lesson */}
       <header className="col-span-full flex flex-wrap items-center gap-x-8 gap-y-2 px-2 pt-1">
@@ -276,7 +282,7 @@ export function App() {
       </header>
 
       {/* Left: world, sandbox and experiment settings */}
-      <aside className="min-h-0 overflow-y-auto rounded-lg border border-line bg-surface">
+      <SidePanel label="Settings" side="left" folded={leftFolded} onFold={setLeftFolded}>
         <Panel title="World">
           <div className="space-y-3">
             <div className="space-y-1.5">
@@ -359,17 +365,21 @@ export function App() {
           <Toggle label="Food scent" checked={layers.scent} onChange={(v) => setLayer('scent', v)} />
           <Toggle label="Water" checked={layers.water} onChange={(v) => setLayer('water', v)} />
         </Panel>
-      </aside>
-      <Splitter
-        label="Resize left panel"
-        value={layout.left}
-        min={LEFT_MIN}
-        max={LEFT_MAX}
-        step={10}
-        reset={272}
-        onChange={(v) => setLayout('left', v)}
-        fromPointer={(x, box) => x - box.left - PAD - DIVIDER / 2}
-      />
+      </SidePanel>
+      {leftFolded ? (
+        <div />
+      ) : (
+        <Splitter
+          label="Resize left panel"
+          value={layout.left}
+          min={LEFT_MIN}
+          max={LEFT_MAX}
+          step={10}
+          reset={272}
+          onChange={(v) => setLayout('left', v)}
+          fromPointer={(x, box) => x - box.left - PAD - DIVIDER / 2}
+        />
+      )}
 
       {/* Center: colony world and brain side by side */}
       <main className="grid min-h-0" style={{ gridTemplateColumns: `minmax(0, ${layout.split}fr) ${DIVIDER}px minmax(0, ${1 - layout.split}fr)` }}>
@@ -515,18 +525,22 @@ export function App() {
         </div>
       </main>
 
-      <Splitter
-        label="Resize right panel"
-        value={layout.right}
-        min={RIGHT_MIN}
-        max={RIGHT_MAX}
-        step={10}
-        reset={340}
-        onChange={(v) => setLayout('right', v)}
-        fromPointer={(x, box) => box.right - PAD - DIVIDER / 2 - x}
-      />
+      {rightFolded ? (
+        <div />
+      ) : (
+        <Splitter
+          label="Resize right panel"
+          value={layout.right}
+          min={RIGHT_MIN}
+          max={RIGHT_MAX}
+          step={10}
+          reset={340}
+          onChange={(v) => setLayout('right', v)}
+          fromPointer={(x, box) => box.right - PAD - DIVIDER / 2 - x}
+        />
+      )}
       {/* Right: current brain, learning, inspector, readouts */}
-      <aside className="min-h-0 overflow-y-auto rounded-lg border border-line bg-surface">
+      <SidePanel label="Details" side="right" folded={rightFolded} onFold={setRightFolded}>
         <Panel title="Running now">
           <p className="text-[15px] font-medium">{s?.controller ?? 'Starting'}</p>
           <p className="mt-1 text-xs text-muted">
@@ -595,30 +609,43 @@ export function App() {
           <p className="font-mono text-xs break-all">{s?.stateHash ?? '-'}</p>
           <p className="mt-1 text-xs text-muted">Same settings and no edits give the same fingerprint at the same tick.</p>
         </Panel>
-      </aside>
+      </SidePanel>
 
-      {/* Bottom: playback */}
-      <footer className="col-span-full flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2">
-        <button className={`${btnPrimary} min-w-24`} onClick={() => (running ? sim.pause() : sim.play())}>{running ? 'Pause' : 'Play'}</button>
-        <button className={btn} disabled={running} onClick={() => sim.step(1)}>Step 1 tick</button>
-        <button className={btn} disabled={running} onClick={() => sim.step(TICKS_PER_SECOND)}>Step 1 s</button>
-        <span className="ml-5 text-[13px] text-muted">Speed</span>
-        <div className="w-64">
-          <Segmented
-            label="Speed"
-            value={String(speedIdx)}
-            onChange={(v) => {
-              const i = Number(v);
-              setSpeedIdx(i);
-              sim.setSpeed(SPEEDS[i].value);
-            }}
-            options={SPEEDS.map((sp, i) => ({ value: String(i), label: sp.label }))}
-          />
-        </div>
+      {/* Bottom: playback. Folded, it keeps only Play and the speed readout. */}
+      <footer className={`col-span-full flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 ${barFolded ? 'py-0.5' : 'py-2'}`}>
+        <button className={barFolded ? `${btnLink} min-w-12 py-1 text-left` : `${btnPrimary} min-w-24`} onClick={() => (running ? sim.pause() : sim.play())}>{running ? 'Pause' : 'Play'}</button>
+        {!barFolded && (
+          <>
+            <button className={btn} disabled={running} onClick={() => sim.step(1)}>Step 1 tick</button>
+            <button className={btn} disabled={running} onClick={() => sim.step(TICKS_PER_SECOND)}>Step 1 s</button>
+            <span className="ml-5 text-[13px] text-muted">Speed</span>
+            <div className="w-64">
+              <Segmented
+                label="Speed"
+                value={String(speedIdx)}
+                onChange={(v) => {
+                  const i = Number(v);
+                  setSpeedIdx(i);
+                  sim.setSpeed(SPEEDS[i].value);
+                }}
+                options={SPEEDS.map((sp, i) => ({ value: String(i), label: sp.label }))}
+              />
+            </div>
+          </>
+        )}
         {sim.error && <span className="text-[13px] text-danger">Error: {sim.error}</span>}
         <span className="ml-auto text-xs text-muted tabular-nums">
           {running ? (s?.measuredTicksPerSec ?? 0).toFixed(0) : 0} ticks/s measured, {TICKS_PER_SECOND} ticks = 1 simulated second
         </span>
+        <button
+          className="flex items-center rounded-md p-1.5 text-muted hover:bg-raised hover:text-ink"
+          aria-expanded={!barFolded}
+          aria-label="Playback bar"
+          title={barFolded ? 'Open the playback bar' : 'Fold the playback bar'}
+          onClick={() => setBarFolded(!barFolded)}
+        >
+          <FoldArrow to={barFolded ? 'up' : 'down'} />
+        </button>
       </footer>
     </div>
   );

@@ -94,7 +94,7 @@ export function NestPanel({
   // Building events first: digging and hauling out are what shape the nest.
   const shown = view.filter((e) => e.kind !== UgEvent.TookLoose).slice(-LOG_ROWS).reverse();
   return (
-    <Panel title="Nest underground" aside={<button className="text-[13px] text-accent underline-offset-2 hover:underline" onClick={showNest}>Show</button>}>
+    <Panel title="Nest underground" aside={<button className="text-[13px] text-accent underline-offset-2 hover:underline" onClick={showNest}>View nest</button>}>
       <p className="mb-3 text-xs text-muted">
         The same ants that forage walk into the entrance at the centre of the nest, each with its own brain. Underground, soil
         straight ahead feels like food and the entrance is home, so digging and carrying soil up come from what each brain
