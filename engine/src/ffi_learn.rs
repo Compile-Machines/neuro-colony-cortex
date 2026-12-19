@@ -27,6 +27,40 @@ unsafe fn genome_at(ptr: *const f32, len: usize) -> Option<Vec<f32>> {
 
 // ---------- live learning in the sandbox ----------
 
+/// Switch every ant's own mind (mind.rs: memory, goals, decisions) on (fresh) or off.
+/// Returns 1 if this colony can have minds (only neural networks can).
+///
+/// # Safety
+/// `h` must be a live simulation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_set_minds(h: *mut Simulation, on: u32, seed: u32) -> u32 {
+    let s = unsafe { &mut *h };
+    if s.controller.as_neural().is_none() {
+        return 0;
+    }
+    if on == 0 {
+        s.minds = None;
+    } else if s.minds.is_none() {
+        s.minds = Some(crate::mind::Minds::new(seed, crate::learning::Rewards::foraging()));
+    }
+    1
+}
+
+/// Ant `ant`'s mind as JSON (into OUT). Returns 0 if it has none.
+///
+/// # Safety
+/// `h` must be a live simulation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ant_mind(h: *mut Simulation, ant: u32) -> u32 {
+    let s = unsafe { &mut *h };
+    let Some(m) = s.minds.as_ref().and_then(|m| m.ants.get(ant as usize)) else { return 0 };
+    let value: [f32; crate::mind::N_GOALS] = core::array::from_fn(|g| m.expects(m.situation, g));
+    set_out(serde_json::json!({ "ant": ant, "goal": m.goal, "situation": m.situation, "value": value,
+        "tried": m.tried[m.situation], "possible": crate::mind::Mind::possible(m.situation),
+        "places": m.places, "surprise": m.surprise, "decisions": m.decisions }).to_string());
+    1
+}
+
 /// Turn learning during life on or off. On: rewards from JSON (empty = foraging), learning
 /// rate `rate`. Returns 1 if the colony has a neural brain to learn with. Turning it off
 /// keeps whatever was learned.

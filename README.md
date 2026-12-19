@@ -55,7 +55,11 @@ ant falls. The head looks slightly down at the surface ahead, so digging forward
 downward. "Home" underground is the shortest way out along the dug tunnels (the ant's route
 memory); where that points off the surface it stands on, the ant goes straight until it meets a
 wall to climb. In 3D the nest is drawn as a smooth surface over the dug cells, seen through the
-soil. Simplified: soil does not cave in, one entrance, food is stored at the surface.
+soil. "Spectator" (3D view) is a free camera that flies through soil, like a game's
+spectator mode: W A S D to fly, Space and Shift for up and down, Ctrl for faster, click (or
+drag) to look with the mouse, scroll to change speed, Escape to leave. Tunnel walls face into
+their tunnels, so from inside the soil the near walls fall away and the tunnels around the
+camera show; a lamp travels with the camera, and the surface is hidden while it is underground. Simplified: soil does not cave in, one entrance, food is stored at the surface.
 
 **The queen** (`engine/src/queen.rs`) lives in the founding chamber while the nest is open.
 She lays at most one egg every 15 simulated seconds: the first 8 from her founding reserve,
@@ -107,6 +111,29 @@ off. The tests in `engine/tests/learning.rs` check, on unseen worlds: pretrained
 untrained, personal learning during life does not harm a pretrained colony, evolution improves
 on its start. With the Lamarckian option, the learned weights an individual passes on are those of its colony's best ant.
 Nothing in the demonstrator or rewards knows about walls or dams: building has to be learned.
+
+## Own decisions (`engine/src/mind.rs`)
+
+Above the network, which handles reflexes every tick, each ant has its own mind that works over
+seconds. It remembers up to three food places, picks one of four goals (follow instinct, go to
+remembered food, explore, back away from trouble), thinks again when something goes wrong, and
+learns from the outcome what each goal is worth. Ants that touch can pass on a food place. The
+goals are designed by hand; the preferences start at zero and are learned. The inspector shows
+the choice, what the ant expected and how it turned out. "Own decisions" switches it off.
+
+Measured with a pretrained brain, 150 ants, 10 simulated minutes, 8 worlds used for neither
+training nor tuning (`cargo run --release --example mind_eval -- 8 6000 150 20000`). Food
+delivered compared with the network alone:
+
+| World | Learned choices | Random choices (control) |
+| --- | --- | --- |
+| Foraging, nest open | +23% | +14% |
+| Foraging, nest closed | +12% | +12% |
+| Stream, nest open | +18% | +20% |
+| Stream, nest closed | +11% | +11% |
+
+So memory and exploring bring most of the gain; learned choosing adds to it only in the first
+case. This models decision making; it is not evidence that the ants feel or are aware.
 
 ## Colony reports (local AI)
 

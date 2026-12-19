@@ -54,8 +54,10 @@ export class Nest3D {
   readonly group = new THREE.Group();
   private tunnels: THREE.Mesh | null = null;
   private box: THREE.Mesh | null = null;
-  /** Unlit: the shading is baked from the surface normals, so it reads the same from any side. */
-  private mat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  /** Lit by the scene; colours carry soil, layers and occlusion. */
+  private mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  /** A lamp that travels with the spectator camera, so tunnels can be seen from inside. */
+  private lamp = new THREE.PointLight(0xffe4c0, 6, 45, 1);
   private builtVersion = -1;
   private builtBlock: unknown = null;
   private workers: THREE.InstancedMesh;
@@ -91,8 +93,15 @@ export class Nest3D {
       m.count = 0;
       m.frustumCulled = false;
     }
-    this.group.add(this.workers, this.pellets, this.loose, this.queen, this.brood);
+    this.group.add(this.workers, this.pellets, this.loose, this.queen, this.brood, this.lamp);
+    this.lamp.visible = false;
     this.group.visible = false;
+  }
+
+  /** The spectator's lamp: on at the camera's position, or off (null). */
+  setLamp(at: THREE.Vector3 | null): void {
+    this.lamp.visible = !!at;
+    if (at) this.lamp.position.copy(at);
   }
 
   /** Where the nest is in the world (called when the world is rebuilt). */
@@ -287,7 +296,10 @@ export class Nest3D {
             const p = (i: number) => new THREE.Vector3(vx[c[i] * 3], vx[c[i] * 3 + 1], vx[c[i] * 3 + 2]);
             const nrm = new THREE.Vector3().crossVectors(p(1).sub(p(0)), p(2).sub(p(0)));
             const toOpen = here ? -1 : 1;
-            const flip = nrm.x * dx * toOpen + nrm.y * dy * toOpen + nrm.z * dz * toOpen < 0;
+            // This runs in cell space, where y is depth (down); drawing flips y to up, a mirror
+            // that reverses every winding. So the face is wound toward the SOIL here, and ends up
+            // toward the open side once drawn.
+            const flip = nrm.x * dx * toOpen + nrm.y * dy * toOpen + nrm.z * dz * toOpen > 0;
             if (flip) idx.push(c[0], c[2], c[1], c[0], c[3], c[2]);
             else idx.push(c[0], c[1], c[2], c[0], c[2], c[3]);
             for (let i = 0; i < 4; i++) link(c[i], c[(i + 1) % 4]);
@@ -349,7 +361,9 @@ export class Nest3D {
         }
       }
       const ao = solid / total;
-      const k = (0.32 + 0.78 * diffuse) * (1.25 - ao * 0.95) * (1 + grain(v) * 0.05) * (1 - (depth / D) * 0.25);
+      // Light comes from the scene (and the spectator's lamp); a little of the light direction is
+      // kept so the outside view still reads under the see-through ground.
+      const k = (0.75 + 0.35 * diffuse) * (1.3 - ao * 0.95) * (1 + grain(v) * 0.05) * (1 - (depth / D) * 0.2);
       col[v * 3] = c[0] * k;
       col[v * 3 + 1] = c[1] * k;
       col[v * 3 + 2] = c[2] * k;

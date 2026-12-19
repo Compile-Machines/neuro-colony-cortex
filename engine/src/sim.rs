@@ -79,6 +79,8 @@ pub struct Simulation {
     pub underground: Option<crate::underground::Underground>,
     /// The queen in the nest's founding chamber; lives while the underground nest is open.
     pub queen: Option<crate::queen::Queen>,
+    /// Each ant's own memory, goals and decisions (off by default; see mind.rs).
+    pub minds: Option<crate::mind::Minds>,
 }
 
 impl Simulation {
@@ -124,6 +126,7 @@ impl Simulation {
             stats: [0.0; STAT_FIELDS.len()],
             underground: None,
             queen: None,
+            minds: None,
         }
     }
 
@@ -147,12 +150,18 @@ impl Simulation {
         }
         // One decision pass for the whole colony, above and below ground, each ant with its own brain.
         ctrl.compute(&mut self.ants, &mut self.rng);
+        if let Some(m) = &mut self.minds {
+            m.decide(&self.world, &mut self.ants, self.colony.ant_signals);
+        }
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
         if let Some(u) = &mut self.underground {
             u.act(&mut self.ants);
             u.exchange(&self.world, &mut self.ants);
         }
         ctrl.learn(&self.ants);
+        if let Some(m) = &mut self.minds {
+            m.learn(&self.ants);
+        }
         self.queen_step();
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
         if !self.pheromones_enabled {

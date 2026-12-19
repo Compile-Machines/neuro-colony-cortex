@@ -88,6 +88,7 @@ const LEFT_MIN = 180, LEFT_MAX = 520, RIGHT_MIN = 260, RIGHT_MAX = 700;
 /** Width of a divider column, and the page padding (p-2). */
 const DIVIDER = 10, PAD = 8;
 const MAX_ANTS = 1000;
+const MINDS_DEFAULT = true;
 
 export function App() {
   const [preset, setPreset] = useState(params.get('preset') ?? 'foraging');
@@ -99,6 +100,8 @@ export function App() {
   /** A trained brain loaded into the sandbox (null = the untrained one for this seed). */
   const [loaded, setLoaded] = useState<BrainRecord | null>(null);
   const [learnOn, setLearnOn] = useState(false);
+  /** Each ant keeps its own memory and chooses its own goals (engine/src/mind.rs). */
+  const [mindsOn, setMindsOn] = useState(MINDS_DEFAULT);
   const [learnRate, setLearnRate] = useState(0.001);
   const [signals, setSignalsState] = useState({ pheromones: true, antSignals: true, colonySignal: true });
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
@@ -163,10 +166,14 @@ export function App() {
   useEffect(() => {
     if (selected === null) setFollow('off');
   }, [selected]);
-  // The worker sends the selected ant's own weights only while its network is on screen.
+  // The worker sends the selected ant's own weights and mind (the inspector shows the mind).
+  const watched = brain === 'neural' ? selected : null;
   useEffect(() => {
-    sim.watchAnt(showAntBrain ? selected : null);
-  }, [showAntBrain, selected]);
+    sim.watchAnt(watched);
+  }, [watched]);
+  useEffect(() => {
+    sim.setMinds(mindsOn);
+  }, [mindsOn]);
   const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
   const reporter = useReporter({
@@ -339,6 +346,7 @@ export function App() {
           </label>
           <button className={`${btn} mt-2 w-full`} onClick={() => sim.removeFraction(removePct / 100)}>Remove {removePct}% now</button>
           <div className="mt-3">
+            <Toggle label="Own decisions" checked={mindsOn} onChange={setMindsOn} hint="Each ant remembers places, weighs its goals and learns from the outcome (network brains only)" />
             <Toggle label="Pheromones" checked={signals.pheromones} onChange={(v) => setSignal('pheromones', v)} />
             <Toggle label="Ant-to-ant signals" checked={signals.antSignals} onChange={(v) => setSignal('antSignals', v)} hint="Spikes carried between ants that touch" />
             <Toggle label="Colony signal" checked={signals.colonySignal} onChange={(v) => setSignal('colonySignal', v)} hint="Average colony activity fed back to every ant" />

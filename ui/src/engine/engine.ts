@@ -176,6 +176,23 @@ export const BRAIN_LAYOUT = (() => {
   return { nI, nH, nO, wIn, wRec, bH, tau, wOut, bOut, length: bOut + nO };
 })();
 
+/** One ant's memory and current decision (engine/src/mind.rs). Arrays are indexed by goal. */
+export interface AntMind {
+  ant: number;
+  goal: number;
+  /** Food memory (none, doubtful, reliable) * 4 + on a trail * 2 + just had trouble. */
+  situation: number;
+  value: number[];
+  tried: number[];
+  possible: boolean[];
+  places: { x: number; y: number; trust: number; toldBy: number | null }[];
+  /** Outcome minus expectation at its last finished decision. */
+  surprise: number;
+  decisions: number;
+}
+
+export const GOAL_NAMES = ['follow instinct', 'go to remembered food', 'explore new ground', 'back away from trouble'];
+
 export interface AntBrain {
   ant: number;
   /** Expanded weights, BRAIN_LAYOUT. W_IN[j*nI+k] is sense k -> memory j; W_REC[j*nH+k] memory k -> j; W_OUT[o*nH+k] memory k -> action o. */
@@ -320,6 +337,8 @@ interface Exports {
   sim_controller_name(h: number): void;
   sim_set_learning(h: number, on: number, rate: number, ptr: number, len: number): number;
   sim_learning_stats(h: number): number;
+  sim_set_minds(h: number, on: number, seed: number): number;
+  sim_ant_mind(h: number, ant: number): number;
   sim_genome(h: number): number;
   pretrain_new(ptr: number, len: number): number;
   pretrain_step(h: number): number;
@@ -567,6 +586,15 @@ export class Sim {
     const weights = new Float32Array(this.x.memory.buffer, p, BRAIN_LAYOUT.length).slice();
     const st = new Float64Array(this.x.memory.buffer, this.x.sim_ant_brain_stats(this.h, ant), 2);
     return { ant, weights, drift: st[0], reward: st[1] };
+  }
+
+  /** Each ant's own memory, goals and decisions on/off. False if the ants have no neural brain. */
+  setMinds(on: boolean, seed: number): boolean {
+    return this.x.sim_set_minds(this.h, on ? 1 : 0, seed >>> 0) === 1;
+  }
+
+  antMind(ant: number): AntMind | null {
+    return this.x.sim_ant_mind(this.h, ant) ? JSON.parse(this.readOut()) : null;
   }
 
   /** Switch the underground nest on with this many workers (a fresh nest), or off with 0. */
