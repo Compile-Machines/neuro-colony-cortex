@@ -14,9 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS, out};
-use crate::brain::{B_H, B_OUT, Brain, ColonyParams, EXPANDED_LEN, GENOME_LEN, TAU, W_IN, W_OUT, W_REC, fold, noise, sigmoid, tau_of};
-use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
+use crate::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS, out};
+use crate::brain::{B_A, B_H, B_OUT, Brain, ColonyParams, EXPANDED_LEN, GATE, GENOME_LEN, TAU, W_A, W_AO, W_IN, W_OUT, W_REC, fold, sigmoid, tau_of};
 use crate::controller::Controller;
 use crate::instinct::{instinct, wander_amplitude};
 use crate::rng::{Rng, derive_seed};
@@ -123,12 +122,7 @@ impl Controller for Recorder<'_> {
                 o.copy_from_slice(&label);
                 o[out::TURN] = (o[out::TURN] + (rng.next_f32() * 2.0 - 1.0) * wander_amplitude(x)).clamp(-1.0, 1.0);
             } else {
-                for v in &mut xi {
-                    *v = noise(rng, NEURAL_NOISE);
-                }
-                for v in &mut zeta {
-                    *v = noise(rng, MOTOR_NOISE);
-                }
+                self.brain.draw_noise(rng, &mut xi, &mut zeta);
                 let h = &mut ants.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN];
                 self.brain.forward_noisy(x, h, o, &xi, &zeta);
             }
@@ -215,20 +209,21 @@ pub struct Fit {
 /// weights) into `grad` and returns the summed loss and counts for `Fit`.
 pub fn bptt_window(w: &[f32], x: &[f32], y: &[f32], t_len: usize, burn_in: usize, pos_weight: &[f32; N_OUTPUTS], grad: Option<&mut [f32]>) -> (f32, f32, u32, u32) {
     // Forward, caching what backward needs.
-    let mut hs = vec![[0.0f32; N_HIDDEN]; t_len + 1]; // hs[t+1] = state after step t
-    let mut ss = vec![[0.0f32; N_HIDDEN]; t_len]; // tanh(a)
+    let mut hs = vec![[0.0f32; N_MEMORY]; t_len + 1]; // hs[t+1] = memory after step t
+    let mut ss = vec![[0.0f32; N_MEMORY]; t_len]; // tanh(a)
+    let mut cs = vec![[0.0f32; N_ASSOC]; t_len]; // association neurons
     let mut ys = vec![[0.0f32; N_OUTPUTS]; t_len];
     for t in 0..t_len {
         let xt = &x[t * N_INPUTS..(t + 1) * N_INPUTS];
         let hp = hs[t];
-        let mut hn = [0.0f32; N_HIDDEN];
-        for j in 0..N_HIDDEN {
+        let mut hn = [0.0f32; N_MEMORY];
+        for j in 0..N_MEMORY {
             let mut a = w[B_H + j];
             for k in 0..N_INPUTS {
                 a += w[W_IN + j * N_INPUTS + k] * xt[k];
             }
-            for k in 0..N_HIDDEN {
-                a += w[W_REC + j * N_HIDDEN + k] * hp[k];
+            for k in 0..N_MEMORY {
+                a += w[W_REC + j * N_MEMORY + k] * hp[k];
             }
             let s = libm::tanhf(a);
             ss[t][j] = s;
@@ -236,10 +231,20 @@ pub fn bptt_window(w: &[f32], x: &[f32], y: &[f32], t_len: usize, burn_in: usize
             hn[j] = (1.0 - tau) * hp[j] + tau * s;
         }
         hs[t + 1] = hn;
+        for n in (0..N_ASSOC).filter(|n| w[GATE + n] > 0.0) {
+            let mut a = w[B_A + n];
+            for k in 0..N_MEMORY {
+                a += w[W_A + n * N_MEMORY + k] * hn[k];
+            }
+            cs[t][n] = libm::tanhf(a);
+        }
         for o in 0..N_OUTPUTS {
             let mut z = w[B_OUT + o];
-            for k in 0..N_HIDDEN {
-                z += w[W_OUT + o * N_HIDDEN + k] * hn[k];
+            for k in 0..N_MEMORY {
+                z += w[W_OUT + o * N_MEMORY + k] * hn[k];
+            }
+            for k in 0..N_ASSOC {
+                z += w[W_AO + o * N_ASSOC + k] * cs[t][k];
             }
             ys[t][o] = if o == out::TURN { libm::tanhf(z) } else { sigmoid(z) };
         }
@@ -280,25 +285,39 @@ pub fn bptt_window(w: &[f32], x: &[f32], y: &[f32], t_len: usize, burn_in: usize
 
     if let Some(g) = grad {
         // Backward through time.
-        let mut dh_next = [0.0f32; N_HIDDEN];
+        let mut dh_next = [0.0f32; N_MEMORY];
         for t in (0..t_len).rev() {
             let hn = hs[t + 1];
             let hp = hs[t];
             let mut dh = dh_next;
+            let mut dc = [0.0f32; N_ASSOC];
             for o in 0..N_OUTPUTS {
                 let d = dz[t][o];
                 if d == 0.0 {
                     continue;
                 }
                 g[B_OUT + o] += d;
-                for k in 0..N_HIDDEN {
-                    g[W_OUT + o * N_HIDDEN + k] += d * hn[k];
-                    dh[k] += d * w[W_OUT + o * N_HIDDEN + k];
+                for k in 0..N_MEMORY {
+                    g[W_OUT + o * N_MEMORY + k] += d * hn[k];
+                    dh[k] += d * w[W_OUT + o * N_MEMORY + k];
+                }
+                // Neurons this brain does not have are silent, so their gradients stay 0.
+                for k in 0..N_ASSOC {
+                    g[W_AO + o * N_ASSOC + k] += d * cs[t][k];
+                    dc[k] += d * w[W_AO + o * N_ASSOC + k];
+                }
+            }
+            for n in (0..N_ASSOC).filter(|n| w[GATE + n] > 0.0) {
+                let da = dc[n] * (1.0 - cs[t][n] * cs[t][n]);
+                g[B_A + n] += da;
+                for k in 0..N_MEMORY {
+                    g[W_A + n * N_MEMORY + k] += da * hn[k];
+                    dh[k] += da * w[W_A + n * N_MEMORY + k];
                 }
             }
             let xt = &x[t * N_INPUTS..(t + 1) * N_INPUTS];
-            let mut dprev = [0.0f32; N_HIDDEN];
-            for j in 0..N_HIDDEN {
+            let mut dprev = [0.0f32; N_MEMORY];
+            for j in 0..N_MEMORY {
                 let raw = w[TAU + j];
                 let tau = tau_of(raw);
                 let s = ss[t][j];
@@ -314,9 +333,9 @@ pub fn bptt_window(w: &[f32], x: &[f32], y: &[f32], t_len: usize, burn_in: usize
                 for k in 0..N_INPUTS {
                     g[W_IN + j * N_INPUTS + k] += da * xt[k];
                 }
-                for k in 0..N_HIDDEN {
-                    g[W_REC + j * N_HIDDEN + k] += da * hp[k];
-                    dprev[k] += da * w[W_REC + j * N_HIDDEN + k];
+                for k in 0..N_MEMORY {
+                    g[W_REC + j * N_MEMORY + k] += da * hp[k];
+                    dprev[k] += da * w[W_REC + j * N_MEMORY + k];
                 }
             }
             dh_next = dprev;

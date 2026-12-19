@@ -4,7 +4,8 @@
 //! runs in the same few seeded headless worlds and is scored by the lesson's rewards.
 //! Then: elitism (best few copied unchanged), tournament selection, uniform crossover,
 //! Gaussian mutation, and an adaptive mutation size (grows when progress stalls, shrinks
-//! while it improves).
+//! while it improves). Now and then a child grows a pair of neurons its parents did not have;
+//! a child inherits each pair of association neurons whole, from one parent.
 //!
 //! Determinism: evaluation is a pure function of (genome, config, world seed), and every
 //! random choice of the algorithm comes from one seeded Rng here. So the same seed and
@@ -16,8 +17,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ants::Metrics;
-use crate::brain::{Brain, GENOME_LEN, NeuralController, upgrade};
+use crate::ants::{Metrics, N_MEMORY};
+use crate::brain::{Brain, GENOME_LEN, NeuralController, PAIRS, gene, grow, pair_genes, upgrade};
 use crate::learning::{OnlineLearner, Rewards, RlParams};
 use crate::rng::{Rng, derive_seed};
 use crate::sim::{ControllerKind, SimSetup, Simulation};
@@ -308,11 +309,23 @@ impl Evolution {
             let b = self.tournament(&fit);
             let mut child = self.population[a].clone();
             if self.rng.next_f32() < self.cfg.crossover {
-                for (c, &g) in child.iter_mut().zip(&self.population[b]) {
+                let other = &self.population[b];
+                for i in (0..gene::A_IN).chain(gene::A_GATE + PAIRS..GENOME_LEN) {
                     if self.rng.next_f32() < 0.5 {
-                        *c = g;
+                        child[i] = other[i];
                     }
                 }
+                for p in 0..PAIRS {
+                    if self.rng.next_f32() < 0.5 {
+                        for i in pair_genes(p).chain([gene::A_GATE + p]) {
+                            child[i] = other[i];
+                        }
+                    }
+                }
+            }
+            if self.rng.next_f32() < GROW_CHANCE {
+                let listen: Vec<f32> = (0..N_MEMORY).map(|_| self.rng.normal() as f32).collect();
+                grow(&mut child, &listen, &mut self.rng);
             }
             mutate(&mut child, self.mutation, &mut self.rng);
             next.push(child);
@@ -384,10 +397,15 @@ impl Evolution {
     }
 }
 
-/// Gaussian mutation of every gene.
+/// Chance that a child grows a pair of association neurons.
+const GROW_CHANCE: f32 = 0.05;
+
+/// Gaussian mutation of every gene except those that say which neurons exist.
 pub fn mutate(g: &mut [f32], sd: f32, rng: &mut Rng) {
-    for v in g.iter_mut() {
-        *v += rng.normal() as f32 * sd;
+    for (i, v) in g.iter_mut().enumerate() {
+        if !(gene::A_GATE..gene::A_GATE + PAIRS).contains(&i) {
+            *v += rng.normal() as f32 * sd;
+        }
     }
 }
 

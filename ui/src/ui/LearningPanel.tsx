@@ -194,8 +194,9 @@ export function LearningPanel({
 
         <Step n={2} title="Reinforcement: learn from experience">
           <p className="text-xs text-muted">
-            While living, every ant's neurons are slightly noisy. When an ant runs into a reward or a penalty, the colony brain shifts its
-            weights toward whatever noise came just before (reward-modulated node perturbation). All ants teach one shared brain.
+            While living, every ant's neurons are slightly noisy. When an ant runs into a reward or a penalty, its own brain shifts its
+            weights toward whatever noise came just before (reward-modulated node perturbation). An ant whose rewards keep surprising it
+            also grows new neurons.
           </p>
           <div className="mt-2">
             <Toggle
@@ -222,6 +223,7 @@ export function LearningPanel({
               <Row label="Total reward" value={l.totalReward.toFixed(1)} />
               <Row label="Weight updates" value={l.updates.toLocaleString()} />
               <Row label="Total weight change" value={l.travelled.toFixed(3)} />
+              <Row label="Neurons grown" value={l.grown.toLocaleString()} />
             </div>
           )}
           <details className="mt-2 text-xs">

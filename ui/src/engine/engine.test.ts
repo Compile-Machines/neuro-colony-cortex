@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { Engine, Field, type SimSetup } from './engine';
+import { BRAIN_LAYOUT, Engine, Field, type SimSetup } from './engine';
 
 const wasm = readFileSync(fileURLToPath(new URL('./cortex_engine.wasm', import.meta.url)));
 import colonyBrain from './colonyBrain.json';
@@ -79,6 +79,12 @@ describe('learning in WebAssembly', () => {
     sim.step(1000);
     // Updates happen only when some ant met a reward or penalty event.
     expect(sim.learningStats().updates).toBeGreaterThan(0);
+    const { nI, nM, nA, nH, nO, gate, length } = BRAIN_LAYOUT;
+    expect([engine.info.inputNames.length, engine.info.memoryCount, engine.info.assocCount, engine.info.outputNames.length]).toEqual([nI, nM, nA, nO]);
+    expect(sim.f32(Field.AntHidden).length).toBe(nH * sim.antCount);
+    const brain = sim.antBrain(0)!;
+    expect(brain.weights.length).toBe(length);
+    expect(brain.weights.subarray(gate).reduce((a, b) => a + b)).toBe(8 + brain.grown);
     expect(Array.from(sim.genome()!)).not.toEqual(Array.from(before));
     sim.free();
 
