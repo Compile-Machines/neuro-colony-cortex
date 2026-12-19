@@ -341,7 +341,7 @@ pub unsafe extern "C" fn sim_underground(h: *mut Simulation, seed: u32, workers:
 
 /// Underground array ids, mirrored in TypeScript.
 pub mod ug_field {
-    /// u8 per cell: pellets of soil left (0 open, 255 rock)
+    /// u8 per cell (index (depth * L + z) * W + x): pellets of soil left (0 open, 255 rock)
     pub const SOIL: u32 = 0;
     /// u8 per cell: loose pellets lying there
     pub const LOOSE: u32 = 1;
@@ -349,9 +349,12 @@ pub mod ug_field {
     pub const PHEROMONE: u32 = 2;
     /// f32 per column: soil pellets on the surface above the column
     pub const MOUND: u32 = 3;
-    pub const ANT_X: u32 = 4;
-    pub const ANT_Y: u32 = 5;
-    pub const ANT_HEADING: u32 = 6;
+    /// f32 * 3 per ant: x, depth, z (cells)
+    pub const ANT_POS: u32 = 4;
+    /// f32 * 3 per ant: heading (unit vector, depth axis down)
+    pub const ANT_HEAD: u32 = 5;
+    /// f32 * 3 per ant: normal of the surface it stands on
+    pub const ANT_UP: u32 = 6;
     /// u8 per ant: what it carries (constants::carry; SOIL while holding a pellet)
     pub const ANT_CARRYING: u32 = 7;
     /// u8 per ant (underground::activity)
@@ -375,9 +378,9 @@ pub unsafe extern "C" fn sim_ug_ptr(h: *mut Simulation, id: u32) -> *const u8 {
         ug_field::LOOSE => u.loose.as_ptr(),
         ug_field::PHEROMONE => u.pheromone.as_ptr().cast(),
         ug_field::MOUND => u.mound.as_ptr().cast(),
-        ug_field::ANT_X => u.ants.x.as_ptr().cast(),
-        ug_field::ANT_Y => u.ants.y.as_ptr().cast(),
-        ug_field::ANT_HEADING => u.ants.heading.as_ptr().cast(),
+        ug_field::ANT_POS => u.pos.as_ptr().cast(),
+        ug_field::ANT_HEAD => u.head.as_ptr().cast(),
+        ug_field::ANT_UP => u.up.as_ptr().cast(),
         ug_field::ANT_CARRYING => s.ants.carrying.as_ptr(),
         ug_field::ANT_ACTIVITY => u.activity.as_ptr(),
         ug_field::ANT_OUTPUTS => s.ants.outputs.as_ptr().cast(),
@@ -398,10 +401,12 @@ pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
     let events = std::mem::take(&mut u.events);
     let (loose, held, surface) = u.soil_accounted(&s.world, &s.ants);
     let j = serde_json::json!({
-        "width": crate::underground::WIDTH,
-        "height": crate::underground::HEIGHT,
-        "ground": crate::underground::GROUND,
+        "width": crate::underground::W,
+        "depth": crate::underground::D,
+        "length": crate::underground::L,
         "entranceX": u.entrance_x,
+        "entranceZ": u.entrance_z,
+        "version": u.version,
         "capacity": u.capacity,
         "colony": s.ants.count,
         "stats": u.stats,

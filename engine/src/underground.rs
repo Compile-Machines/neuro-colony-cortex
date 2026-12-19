@@ -1,49 +1,59 @@
-//! The colony underground: a vertical slice of soil below the nest entrance.
+//! The colony underground: a 3D block of soil below the nest entrance.
 //!
 //! There is one colony. The same ants that forage walk into the entrance hole at the centre
 //! of the nest and come back out of it; nothing assigns them to "nest work". Down here their
 //! senses are re-mapped to life in the soil (the brain is the ant's own, unchanged):
 //!
-//! - "food smell" is soil straight ahead (a tunnel face, or a loose pellet), so "pick up" digs;
+//! - "food smell" is soil just ahead of the head (a tunnel face, or a loose pellet), so "pick
+//!   up" digs;
 //! - "carrying" reads as carrying food while the ant holds a soil pellet, so it heads "home";
 //! - the nest-direction senses point to the entrance, so home is the way out;
 //! - pheromone is a separate underground field, laid and followed with the same outputs.
 //!
+//! Bodies walk on surfaces, as real ants do: an ant stands on whatever soil touches it (floor,
+//! wall or ceiling), its brain steers left and right on that surface, and walking into a wall
+//! means climbing onto it. With nothing to hold on to it falls. The head looks slightly down
+//! at the surface ahead, so digging forward also digs downward: tunnels can descend without
+//! any rule saying so.
+//!
 //! An ant that reaches the top of the shaft climbs out holding whatever it holds. Soil it
-//! brings up is ordinary surface material: where it is put down is the ant's own decision,
-//! and the mound is only what has been put down. Every pellet is accounted for (see
-//! `soil_accounted`). Ants carrying food stay on the surface: food is stored at the surface nest
-//! in this model. Simplifications: a 2D slice, no gravity (ants cling to tunnel walls), no water
-//! underground, and one entrance.
-
-use core::f32::consts::PI;
+//! brings up is ordinary surface material, put down where the ant decides. Every pellet is
+//! accounted for (`soil_accounted`). Ants carrying food stay on the surface: food is stored at
+//! the surface nest in this model. Simplifications: soil does not cave in, one entrance.
 
 use crate::ants::{Ants, N_INPUTS, N_OUTPUTS, event, out};
 use crate::constants::{ANT_MAX_SPEED, ANT_MAX_TURN, carry, job, material};
 use crate::rng::Rng;
 use crate::world::World;
 
-pub const WIDTH: usize = 96;
-pub const HEIGHT: usize = 64;
-/// Rows 0..GROUND are open air above the ground (the surface profile is drawn there); soil below.
-pub const GROUND: usize = 10;
+/// Cells across (x), down (depth) and along (z).
+pub const W: usize = 80;
+pub const D: usize = 128;
+pub const L: usize = 80;
+pub const CELLS: usize = W * D * L;
 /// Soil value of a rock: cannot be dug.
 pub const ROCK: u8 = 255;
 const MAX_LOOSE: u8 = 6;
 const PHER_MAX: f32 = 20.0;
 const PHER_KEEP: f32 = 0.996;
+/// Pheromone evaporates in steps of this many ticks (same rate, less work).
+const PHER_EVERY: u64 = 8;
 const SENSE_DIST: f32 = 2.0;
 const SENSE_ANGLE: f32 = 0.7;
 /// Chance per tick that a digging attempt loosens a pellet (digging takes effort).
 const DIG_CHANCE: f32 = 0.35;
+/// How far the head looks down toward the surface it walks on (0 = straight ahead).
+const HEAD_TILT: f32 = 0.4;
+/// Falling speed (cells per tick) with nothing to hold on to.
+const FALL: f32 = 0.5;
 /// An underground ant this close to the top of the shaft climbs out.
 const EXIT_RADIUS: f32 = 2.56;
 /// A surface ant this close to the centre of the nest walks into the entrance hole.
 pub const HOLE_RADIUS: f32 = 1.0;
-/// Surface cells per underground cell (the slice is drawn at half the surface scale).
+/// Surface cells per underground cell.
 pub const CELL: f32 = 0.5;
 
-/// What each worker is doing, derived from what it actually did this tick.
+/// What each ant underground is doing, derived from what it actually did this tick.
 pub mod activity {
     pub const DIGGING: u8 = 0;
     pub const HAULING: u8 = 1;
@@ -72,7 +82,9 @@ pub struct Event {
     pub ant: u32,
     pub kind: u8,
     pub x: u16,
+    /// Depth (cells below the surface).
     pub y: u16,
+    pub z: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
@@ -87,24 +99,68 @@ pub struct Stats {
     pub came_up: u64,
     /// Ants underground right now.
     pub underground_now: u32,
-    /// Cells below ground that are open (dug out or initially open).
+    /// Open cells below ground (dug out or initially open).
     pub open_cells: u32,
-    /// Deepest open cell, in rows below the ground.
+    /// Deepest open cell, in cells below the surface.
     pub max_depth: u32,
+}
+
+type V3 = [f32; 3];
+
+#[inline]
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+#[inline]
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+#[inline]
+fn add(a: V3, b: V3, k: f32) -> V3 {
+    [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k]
+}
+#[inline]
+fn norm(a: V3) -> Option<V3> {
+    let l = dot(a, a).sqrt();
+    (l > 1e-5).then(|| [a[0] / l, a[1] / l, a[2] / l])
+}
+/// `h` turned by `angle` around the unit axis `up` (Rodrigues).
+fn rotate(h: V3, up: V3, angle: f32) -> V3 {
+    let (c, s) = (libm::cosf(angle), libm::sinf(angle));
+    let k = cross(up, h);
+    let d = dot(up, h) * (1.0 - c);
+    [h[0] * c + k[0] * s + up[0] * d, h[1] * c + k[1] * s + up[1] * d, h[2] * c + k[2] * s + up[2] * d]
+}
+/// `h` flattened onto the surface whose normal is `up`, as a unit vector.
+fn tangent(h: V3, up: V3) -> V3 {
+    norm(add(h, up, -dot(up, h))).unwrap_or_else(|| {
+        let other = if up[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] };
+        norm(cross(up, other)).unwrap_or([1.0, 0.0, 0.0])
+    })
+}
+
+#[inline]
+pub fn idx(x: usize, y: usize, z: usize) -> usize {
+    (y * L + z) * W + x
 }
 
 pub struct Underground {
     pub entrance_x: usize,
-    /// Pellets left in each cell (0 = open, ROCK = undiggable).
+    pub entrance_z: usize,
+    /// Pellets left in each cell (0 = open, ROCK = undiggable). Index with `idx`.
     pub soil: Vec<u8>,
     /// Loose pellets lying in open cells.
     pub loose: Vec<u8>,
     pub pheromone: Vec<f32>,
-    /// Soil on the surface along the slice (pellets per column), read from the world each tick.
+    /// Soil on the surface along the line through the entrance (pellets per column of x),
+    /// read from the world each tick, for the side view.
     pub mound: Vec<f32>,
-    /// Bodies of the colony's ants while they are underground (x, y, heading; slice cells).
-    /// Indexed like the colony's `Ants`; meaningful where `Ants::underground` is set.
-    pub ants: Ants,
+    /// Bodies while underground, indexed like the colony's ants: position (x, depth, z, in
+    /// cells), heading and the normal of the surface the ant stands on (unit vectors, depth
+    /// axis pointing down). Meaningful where `Ants::underground` is set.
+    pub pos: Vec<f32>,
+    pub head: Vec<f32>,
+    pub up: Vec<f32>,
     pub activity: Vec<u8>,
     hold: Vec<u8>,
     /// Set when an ant has just come through the hole, until it has moved away from it.
@@ -116,230 +172,282 @@ pub struct Underground {
     pub stats: Stats,
     pub events: Vec<Event>,
     pub tick: u64,
-}
-
-#[inline]
-fn idx(x: usize, y: usize) -> usize {
-    y * WIDTH + x
-}
-
-fn wrap_angle(a: f32) -> f32 {
-    let mut a = a;
-    while a > PI {
-        a -= 2.0 * PI;
-    }
-    while a < -PI {
-        a += 2.0 * PI;
-    }
-    a
+    /// Bumped whenever soil or loose pellets change (views rebuild from it).
+    pub version: u32,
 }
 
 impl Underground {
     /// A fresh nest: an entrance shaft and the small founding chamber (the queen digs these
-    /// before there are workers), in soil that gets harder with depth, with some rocks.
+    /// before there are workers), in soil that gets harder with depth, with rocks.
     pub fn new(seed: u32, capacity: usize, colony: usize) -> Self {
         let mut rng = Rng::new(seed);
-        let ex = WIDTH / 2;
-        let mut soil = vec![0u8; WIDTH * HEIGHT];
-        for y in GROUND..HEIGHT {
-            let d = y - GROUND;
-            let hard = if d < 8 { 1 } else if d < 26 { 2 } else { 3 };
-            for x in 0..WIDTH {
-                soil[idx(x, y)] = hard;
-            }
+        let (ex, ez) = (W / 2, L / 2);
+        let mut soil = vec![0u8; CELLS];
+        for y in 0..D {
+            let hard = if y < 14 { 1 } else if y < 56 { 2 } else { 3 };
+            soil[idx(0, y, 0)..idx(0, y, 0) + W * L].fill(hard);
         }
-        // Rocks: seeded blobs, kept away from the founding chamber.
-        for _ in 0..14 {
-            let cx = rng.range(2.0, (WIDTH - 2) as f64) as f32;
-            let cy = rng.range((GROUND + 8) as f64, (HEIGHT - 2) as f64) as f32;
-            if (cx - ex as f32).abs() < 9.0 && cy < (GROUND + 14) as f32 {
+        // Rocks: seeded ellipsoids, kept away from the founding chamber.
+        for _ in 0..90 {
+            let c = [rng.range(1.0, (W - 1) as f64) as f32, rng.range(10.0, (D - 1) as f64) as f32, rng.range(1.0, (L - 1) as f64) as f32];
+            if (c[0] - ex as f32).abs() < 9.0 && (c[2] - ez as f32).abs() < 9.0 && c[1] < 20.0 {
                 continue;
             }
-            let (rx, ry) = (1.2 + rng.next_f32() * 2.8, 1.0 + rng.next_f32() * 1.6);
-            for y in GROUND..HEIGHT {
-                for x in 0..WIDTH {
-                    let (dx, dy) = ((x as f32 + 0.5 - cx) / rx, (y as f32 + 0.5 - cy) / ry);
-                    if dx * dx + dy * dy < 1.0 {
-                        soil[idx(x, y)] = ROCK;
+            let r = [1.2 + rng.next_f32() * 3.5, 1.0 + rng.next_f32() * 2.0, 1.2 + rng.next_f32() * 3.5];
+            let lo = |i: usize| (c[i] - r[i]).max(0.0) as usize;
+            let hi = |i: usize, n: usize| ((c[i] + r[i]).ceil() as usize).min(n - 1);
+            for y in lo(1)..=hi(1, D) {
+                for z in lo(2)..=hi(2, L) {
+                    for x in lo(0)..=hi(0, W) {
+                        let d = [(x as f32 + 0.5 - c[0]) / r[0], (y as f32 + 0.5 - c[1]) / r[1], (z as f32 + 0.5 - c[2]) / r[2]];
+                        if dot(d, d) < 1.0 {
+                            soil[idx(x, y, z)] = ROCK;
+                        }
                     }
                 }
             }
         }
-        // Entrance shaft (2 wide) and founding chamber.
-        for y in GROUND..GROUND + 6 {
-            soil[idx(ex - 1, y)] = 0;
-            soil[idx(ex, y)] = 0;
+        // Entrance shaft (2 x 2) and founding chamber.
+        for y in 0..8 {
+            for (x, z) in [(ex - 1, ez - 1), (ex, ez - 1), (ex - 1, ez), (ex, ez)] {
+                soil[idx(x, y, z)] = 0;
+            }
         }
-        for y in GROUND + 5..GROUND + 8 {
-            for x in ex - 4..ex + 4 {
-                soil[idx(x, y)] = 0;
+        for y in 7..11 {
+            for z in ez - 4..ez + 4 {
+                for x in ex - 4..ex + 4 {
+                    let d = [(x as f32 + 0.5 - ex as f32) / 4.0, (y as f32 + 0.5 - 9.0) / 2.2, (z as f32 + 0.5 - ez as f32) / 4.0];
+                    if dot(d, d) < 1.0 {
+                        soil[idx(x, y, z)] = 0;
+                    }
+                }
             }
         }
         let mut u = Self {
             entrance_x: ex,
+            entrance_z: ez,
             soil,
-            loose: vec![0; WIDTH * HEIGHT],
-            pheromone: vec![0.0; WIDTH * HEIGHT],
-            mound: vec![0.0; WIDTH],
-            ants: Ants::new(colony),
+            loose: vec![0; CELLS],
+            pheromone: vec![0.0; CELLS],
+            mound: vec![0.0; W],
+            pos: vec![0.0; colony * 3],
+            head: vec![0.0; colony * 3],
+            up: vec![0.0; colony * 3],
             activity: vec![activity::EXPLORING; colony],
             hold: vec![0; colony],
             lock: vec![0; colony],
             capacity,
-            occ: vec![0; WIDTH * HEIGHT],
+            occ: vec![0; CELLS],
             rng,
             stats: Stats::default(),
             events: Vec::new(),
             tick: 0,
+            version: 0,
         };
         u.recount();
         u
     }
 
-    /// Entrance position (top of the shaft).
-    pub fn exit(&self) -> (f32, f32) {
-        (self.entrance_x as f32, GROUND as f32 + 0.5)
+    /// Top of the shaft (x, depth, z).
+    pub fn exit(&self) -> V3 {
+        [self.entrance_x as f32, 0.0, self.entrance_z as f32]
     }
 
     fn recount(&mut self) {
         let (mut open, mut deepest) = (0u32, 0u32);
-        for y in GROUND..HEIGHT {
-            for x in 0..WIDTH {
-                if self.soil[idx(x, y)] == 0 {
-                    open += 1;
-                    deepest = deepest.max((y - GROUND) as u32 + 1);
-                }
+        for y in 0..D {
+            let base = idx(0, y, 0);
+            let n = self.soil[base..base + W * L].iter().filter(|&&s| s == 0).count() as u32;
+            if n > 0 {
+                deepest = y as u32 + 1;
             }
+            open += n;
         }
         self.stats.open_cells = open;
         self.stats.max_depth = deepest;
     }
 
     #[inline]
-    fn cell(x: f32, y: f32) -> Option<usize> {
-        if x < 0.0 || y < 0.0 {
+    fn cell(p: V3) -> Option<usize> {
+        if p[0] < 0.0 || p[1] < 0.0 || p[2] < 0.0 {
             return None;
         }
-        let (cx, cy) = (x as usize, y as usize);
-        (cx < WIDTH && cy < HEIGHT).then(|| idx(cx, cy))
+        let (x, y, z) = (p[0] as usize, p[1] as usize, p[2] as usize);
+        (x < W && y < D && z < L).then(|| idx(x, y, z))
     }
 
-    /// Open soil cell an ant can stand in (not above ground, not soil or rock).
+    /// Soil (or the block's sides and bottom) at integer cell coordinates. The air above the
+    /// surface is not soil.
     #[inline]
-    fn passable(&self, x: f32, y: f32) -> bool {
-        y >= GROUND as f32 && Self::cell(x, y).is_some_and(|c| self.soil[c] == 0)
+    fn solid_at(&self, x: i32, y: i32, z: i32) -> bool {
+        if y < 0 {
+            return false;
+        }
+        if x < 0 || z < 0 || x >= W as i32 || y >= D as i32 || z >= L as i32 {
+            return true;
+        }
+        self.soil[idx(x as usize, y as usize, z as usize)] != 0
     }
 
-    /// First cell straight ahead (1 then 1.8 cells) holding a loose pellet or diggable soil.
-    fn face_ahead(&self, x: f32, y: f32, h: f32) -> Option<usize> {
-        let (ch, sh) = (libm::cosf(h), libm::sinf(h));
-        for d in [1.0f32, 1.8] {
-            let (px, py) = (x + ch * d, y + sh * d);
-            if py < GROUND as f32 {
-                return None;
+    #[inline]
+    fn passable(&self, p: V3) -> bool {
+        Self::cell(p).is_some_and(|c| self.soil[c] == 0)
+    }
+
+    /// Normal of the soil around `p` (pointing away from it), or None with nothing to hold on to.
+    fn substrate(&self, p: V3) -> Option<V3> {
+        let (cx, cy, cz) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
+        let mut n = [0.0f32; 3];
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if (dx, dy, dz) == (0, 0, 0) || !self.solid_at(cx + dx, cy + dy, cz + dz) {
+                        continue;
+                    }
+                    // Nearer soil (faces before edges before corners) counts more.
+                    let w = 1.0 / ((dx * dx + dy * dy + dz * dz) as f32);
+                    n = add(n, [-dx as f32, -dy as f32, -dz as f32], w);
+                }
             }
-            match Self::cell(px, py) {
-                Some(c) if self.loose[c] > 0 => return Some(c),
-                Some(c) if self.soil[c] != 0 && self.soil[c] != ROCK => return Some(c),
-                Some(c) if self.soil[c] == ROCK => return None,
-                Some(_) => {}
-                None => return None,
+        }
+        norm(n)
+    }
+
+    /// First cell just ahead of the head (looking slightly down at the surface walked on) that
+    /// holds a loose pellet or diggable soil.
+    fn face_ahead(&self, p: V3, h: V3, up: V3) -> Option<usize> {
+        let dir = norm(add(h, up, -HEAD_TILT)).unwrap_or(h);
+        for d in [1.0f32, 1.7] {
+            let c = Self::cell(add(p, dir, d))?;
+            if self.loose[c] > 0 {
+                return Some(c);
+            }
+            match self.soil[c] {
+                0 => {}
+                ROCK => return None,
+                _ => return Some(c),
             }
         }
         None
     }
 
+    fn body(&self, a: usize) -> (V3, V3, V3) {
+        let g = |v: &Vec<f32>| [v[a * 3], v[a * 3 + 1], v[a * 3 + 2]];
+        (g(&self.pos), g(&self.head), g(&self.up))
+    }
+
+    fn set_body(&mut self, a: usize, p: V3, h: V3, up: V3) {
+        self.pos[a * 3..a * 3 + 3].copy_from_slice(&p);
+        self.head[a * 3..a * 3 + 3].copy_from_slice(&h);
+        self.up[a * 3..a * 3 + 3].copy_from_slice(&up);
+    }
+
     /// Fill the inputs of every colony ant that is underground, from its body down here.
     pub fn sense(&mut self, ants: &mut Ants) {
-        self.occ.fill(0);
-        for a in 0..ants.count {
-            if ants.alive[a] != 0 && ants.underground[a] != 0 {
-                if let Some(c) = Self::cell(self.ants.x[a], self.ants.y[a]) {
-                    self.occ[c] = self.occ[c].saturating_add(1);
-                }
-            }
+        let here: Vec<(usize, usize)> = (0..ants.count)
+            .filter(|&a| ants.alive[a] != 0 && ants.underground[a] != 0)
+            .filter_map(|a| Self::cell(self.body(a).0).map(|c| (a, c)))
+            .collect();
+        for &(_, c) in &here {
+            self.occ[c] = self.occ[c].saturating_add(1);
         }
-        let (exx, exy) = self.exit();
-        for a in 0..ants.count {
-            if ants.alive[a] == 0 || ants.underground[a] == 0 {
-                continue;
-            }
-            let (x, y, h) = (self.ants.x[a], self.ants.y[a], self.ants.heading[a]);
+        let exit = self.exit();
+        for &(a, _) in &here {
+            let (p, h, up) = self.body(a);
             let mut inp = [0.0f32; N_INPUTS];
             for s in 0..3 {
-                let ang = h + (s as f32 - 1.0) * SENSE_ANGLE;
-                let p = match Self::cell(x + libm::cosf(ang) * SENSE_DIST, y + libm::sinf(ang) * SENSE_DIST) {
+                let dir = rotate(h, up, (s as f32 - 1.0) * SENSE_ANGLE);
+                let v = match Self::cell(add(p, dir, SENSE_DIST)) {
                     Some(c) if self.soil[c] == 0 => self.pheromone[c],
                     _ => 0.0,
                 };
-                inp[s] = p / (p + 3.0);
+                inp[s] = v / (v + 3.0);
             }
-            // Soil straight ahead plays the part of food smell.
-            inp[3] = match self.face_ahead(x, y, h) {
+            // Soil just ahead plays the part of food smell.
+            inp[3] = match self.face_ahead(p, h, up) {
                 Some(c) if self.loose[c] > 0 => 0.6,
                 Some(_) => 0.75,
                 None => 0.0,
             };
-            let (dx, dy) = (exx - x, exy - y);
-            let rel = wrap_angle(libm::atan2f(dy, dx) - h);
+            // Direction to the exit, on the surface the ant stands on.
+            let t = add(exit, p, -1.0);
+            let rel = libm::atan2f(dot(up, cross(h, t)), dot(h, t));
             inp[4] = libm::sinf(rel);
             inp[5] = libm::cosf(rel);
-            inp[6] = ((dx * dx + dy * dy).sqrt() / 64.0).min(1.0);
+            inp[6] = (dot(t, t).sqrt() / 64.0).min(1.0);
             inp[7] = if ants.carrying[a] == carry::SOIL { 1.0 } else { 0.0 };
-            let (cx, cy) = (x as i32, y as i32);
-            let (mut n, mut loose) = (0u32, 0u32);
-            for yy in (cy - 1)..=(cy + 1) {
-                for xx in (cx - 1)..=(cx + 1) {
-                    if xx < 0 || yy < 0 || xx >= WIDTH as i32 || yy >= HEIGHT as i32 {
-                        continue;
-                    }
-                    let i = idx(xx as usize, yy as usize);
-                    n += u32::from(self.occ[i]);
-                    if self.loose[i] > 0 {
-                        loose += 1;
+            let (cx, cy, cz) = (p[0] as i32, p[1] as i32, p[2] as i32);
+            let (mut n, mut loose, mut seen) = (0u32, 0u32, 0u32);
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let (x, y, z) = (cx + dx, cy + dy, cz + dz);
+                        if x < 0 || y < 0 || z < 0 || x >= W as i32 || y >= D as i32 || z >= L as i32 {
+                            continue;
+                        }
+                        let i = idx(x as usize, y as usize, z as usize);
+                        if self.soil[i] != 0 {
+                            continue;
+                        }
+                        seen += 1;
+                        n += u32::from(self.occ[i]);
+                        if self.loose[i] > 0 {
+                            loose += 1;
+                        }
                     }
                 }
             }
             inp[8] = (n.saturating_sub(1) as f32 / 8.0).min(1.0);
             inp[9] = 0.0;
-            inp[10] = loose as f32 / 9.0;
-            inp[11] = if self.passable(x + libm::cosf(h), y + libm::sinf(h)) { 0.0 } else { 1.0 };
+            inp[10] = if seen > 0 { (loose as f32 / seen as f32).min(1.0) } else { 0.0 };
+            inp[11] = if self.passable(add(p, h, 1.0)) { 0.0 } else { 1.0 };
             inp[12] = ants.colony_signal[a];
             ants.inputs[a * N_INPUTS..(a + 1) * N_INPUTS].copy_from_slice(&inp);
+        }
+        for &(_, c) in &here {
+            self.occ[c] = 0;
         }
     }
 
     fn log(&mut self, ant: usize, kind: u8, c: usize) {
-        self.events.push(Event { tick: self.tick, ant: ant as u32, kind, x: (c % WIDTH) as u16, y: (c / WIDTH) as u16 });
+        let (x, z, y) = (c % W, (c / W) % L, c / (W * L));
+        self.events.push(Event { tick: self.tick, ant: ant as u32, kind, x: x as u16, y: y as u16, z: z as u16 });
         if self.events.len() > 400 {
             self.events.drain(..200);
         }
     }
 
-    /// Apply the outputs of every underground ant: dig, carry, drop, move. Sets its events
-    /// (digging counts as picking up material, a pellet put down as dropping it) so rewards
-    /// see what it did down here too.
+    /// Apply the outputs of every underground ant: dig, carry, drop, walk. Sets its events
+    /// (digging counts as picking up material, a pellet put down as dropping it) so rewards see
+    /// what it did down here too.
     pub fn act(&mut self, ants: &mut Ants) {
         for a in 0..ants.count {
             if ants.underground[a] == 0 {
                 continue;
             }
-            let (x, y) = (self.ants.x[a], self.ants.y[a]);
-            let here = Self::cell(x, y).unwrap_or(0);
+            let (p, h0, up0) = self.body(a);
+            let here = Self::cell(p).unwrap_or(0);
             if ants.alive[a] == 0 {
                 // A removed ant's pellet falls where it was: soil is never lost.
                 if ants.carrying[a] == carry::SOIL {
                     self.loose[here] = self.loose[here].saturating_add(1);
                     ants.carrying[a] = carry::NONE;
+                    self.version += 1;
                 }
                 continue;
             }
             let o: [f32; N_OUTPUTS] = ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS].try_into().unwrap();
             let (turn, speed) = (o[out::TURN].clamp(-1.0, 1.0), o[out::SPEED].clamp(0.0, 1.0));
-            let h = wrap_angle(self.ants.heading[a] + turn * ANT_MAX_TURN);
-            self.ants.heading[a] = h;
             let mut did = None;
             let mut ev = 0u8;
+
+            // Stand on the soil that touches the body; with none, fall.
+            let support = self.substrate(p);
+            let up = match support {
+                Some(n) => norm(add(up0, n, 1.0)).unwrap_or(n),
+                None => [0.0, -1.0, 0.0],
+            };
+            let h = tangent(rotate(tangent(h0, up), up, turn * ANT_MAX_TURN), up);
 
             if o[out::PHEROMONE] > 0.5 {
                 self.pheromone[here] = (self.pheromone[here] + 1.0).min(PHER_MAX);
@@ -349,14 +457,16 @@ impl Underground {
                 if self.loose[here] > 0 {
                     self.loose[here] -= 1;
                     ants.carrying[a] = carry::SOIL;
+                    self.version += 1;
                     self.log(a, log::TOOK_LOOSE, here);
                     did = Some(activity::DIGGING);
                     ev |= event::MATERIAL_PICKED;
-                } else if let Some(c) = self.face_ahead(x, y, h) {
+                } else if let Some(c) = self.face_ahead(p, h, up) {
                     did = Some(activity::DIGGING);
                     if self.loose[c] > 0 {
                         self.loose[c] -= 1;
                         ants.carrying[a] = carry::SOIL;
+                        self.version += 1;
                         self.log(a, log::TOOK_LOOSE, c);
                         ev |= event::MATERIAL_PICKED;
                     } else if self.rng.next_f32() < DIG_CHANCE {
@@ -365,8 +475,9 @@ impl Underground {
                         self.stats.pellets_dug += 1;
                         if self.soil[c] == 0 {
                             self.stats.open_cells += 1;
-                            self.stats.max_depth = self.stats.max_depth.max((c / WIDTH - GROUND) as u32 + 1);
+                            self.stats.max_depth = self.stats.max_depth.max((c / (W * L)) as u32 + 1);
                         }
+                        self.version += 1;
                         self.log(a, log::DUG, c);
                         ev |= event::MATERIAL_PICKED;
                     }
@@ -375,39 +486,42 @@ impl Underground {
                 // A full spot keeps the pellet in the ant's jaws.
                 ants.carrying[a] = carry::NONE;
                 self.loose[here] += 1;
+                self.version += 1;
                 self.stats.pellets_left_loose += 1;
                 self.log(a, log::LEFT_LOOSE, here);
                 did = Some(activity::DROPPING);
                 ev |= event::MATERIAL_DROPPED;
             }
 
-            // Move, sliding along tunnel walls like on the surface.
-            let step = speed * ANT_MAX_SPEED;
-            let (ch, sh) = (libm::cosf(h), libm::sinf(h));
-            let (nx, ny) = (x + ch * step, y + sh * step);
-            if self.passable(nx, ny) {
-                self.ants.x[a] = nx;
-                self.ants.y[a] = ny;
-            } else if step > 0.0 {
-                ev |= event::BLOCKED;
-                if self.passable(nx, y) {
-                    self.ants.x[a] = nx;
-                    self.ants.heading[a] = if ch >= 0.0 { 0.0 } else { PI };
-                } else if self.passable(x, ny) {
-                    self.ants.y[a] = ny;
-                    self.ants.heading[a] = if sh >= 0.0 { PI / 2.0 } else { -PI / 2.0 };
-                } else {
-                    let l = h - PI / 2.0;
-                    let r = h + PI / 2.0;
-                    self.ants.heading[a] = if self.passable(x + libm::cosf(l), y + libm::sinf(l)) {
-                        l
-                    } else if self.passable(x + libm::cosf(r), y + libm::sinf(r)) {
-                        r
+            // Walk on the surface; walking into soil means climbing onto it.
+            let (mut np, mut nh, mut nup) = (p, h, up);
+            if support.is_none() {
+                let fall = add(p, [0.0, 1.0, 0.0], FALL);
+                if self.passable(fall) {
+                    np = fall;
+                }
+            } else {
+                let step = speed * ANT_MAX_SPEED;
+                if step > 0.0 {
+                    let ahead = add(p, h, step);
+                    if self.passable(ahead) {
+                        np = ahead;
                     } else {
-                        wrap_angle(h + PI)
-                    };
+                        // The soil ahead becomes the floor: head turns to where "up" was.
+                        let climb = add(p, up, step);
+                        if self.passable(climb) {
+                            np = climb;
+                            nh = up;
+                            nup = [-h[0], -h[1], -h[2]];
+                        } else {
+                            ev |= event::BLOCKED;
+                            let side = cross(up, h);
+                            nh = if self.passable(add(p, side, 1.0)) { side } else if self.passable(add(p, side, -1.0)) { [-side[0], -side[1], -side[2]] } else { [-h[0], -h[1], -h[2]] };
+                        }
+                    }
                 }
             }
+            self.set_body(a, np, nh, nup);
             ants.events[a] = ev;
 
             // Activity shown for this ant (actions are held briefly so they can be seen).
@@ -434,10 +548,15 @@ impl Underground {
                 _ => job::SEARCHING,
             };
         }
-        for p in &mut self.pheromone {
-            *p *= PHER_KEEP;
-        }
         self.tick += 1;
+        if self.tick % PHER_EVERY == 0 {
+            let k = PHER_KEEP.powi(PHER_EVERY as i32);
+            for v in &mut self.pheromone {
+                if *v != 0.0 {
+                    *v = if *v < 0.01 { 0.0 } else { *v * k };
+                }
+            }
+        }
     }
 
     /// Ants pass through the entrance hole: a surface ant at the centre of the nest that is not
@@ -447,14 +566,16 @@ impl Underground {
     pub fn exchange(&mut self, w: &World, ants: &mut Ants) {
         let Some(nest) = w.nests.first() else { return };
         let (hx, hy) = (nest.x, nest.y);
-        let (exx, exy) = self.exit();
-        let mut down = ants.underground.iter().zip(&ants.alive).filter(|&(&u, &l)| u != 0 && l != 0).count();
+        let exit = self.exit();
+        let mut down = (0..ants.count).filter(|&a| ants.underground[a] != 0 && ants.alive[a] != 0).count();
         for a in 0..ants.count {
             if ants.alive[a] == 0 {
                 continue;
             }
             if ants.underground[a] != 0 {
-                let d = ((self.ants.x[a] - exx).powi(2) + (self.ants.y[a] - exy).powi(2)).sqrt();
+                let (p, _, _) = self.body(a);
+                let t = add(p, exit, -1.0);
+                let d = dot(t, t).sqrt();
                 if self.lock[a] != 0 {
                     if d > EXIT_RADIUS * 1.5 {
                         self.lock[a] = 0;
@@ -462,14 +583,14 @@ impl Underground {
                     continue;
                 }
                 if d < EXIT_RADIUS {
-                    let t = self.rng.range(-f64::from(PI), f64::from(PI)) as f32;
+                    let th = self.rng.range(-core::f64::consts::PI, core::f64::consts::PI) as f32;
                     ants.underground[a] = 0;
-                    ants.x[a] = hx + libm::cosf(t) * 0.3;
-                    ants.y[a] = hy + libm::sinf(t) * 0.3;
-                    ants.heading[a] = t;
+                    ants.x[a] = hx + libm::cosf(th) * 0.3;
+                    ants.y[a] = hy + libm::sinf(th) * 0.3;
+                    ants.heading[a] = th;
                     self.lock[a] = 1;
                     down -= 1;
-                    let c = Self::cell(self.ants.x[a], self.ants.y[a]).unwrap_or(0);
+                    let c = Self::cell(p).unwrap_or(0);
                     if ants.carrying[a] == carry::SOIL {
                         self.stats.pellets_carried_up += 1;
                         self.log(a, log::CARRIED_UP, c);
@@ -489,22 +610,23 @@ impl Underground {
                 let can_carry = matches!(ants.carrying[a], carry::NONE | carry::SOIL);
                 if d < HOLE_RADIUS && can_carry && down < self.capacity {
                     ants.underground[a] = 1;
-                    self.ants.x[a] = exx + (self.rng.next_f32() - 0.5) * 0.8;
-                    self.ants.y[a] = exy + 0.6;
-                    self.ants.heading[a] = PI / 2.0 + (self.rng.next_f32() - 0.5) * 0.6;
+                    let p = [exit[0] + (self.rng.next_f32() - 0.5) * 0.8, 0.6, exit[2] + (self.rng.next_f32() - 0.5) * 0.8];
+                    let th = self.rng.range(-core::f64::consts::PI, core::f64::consts::PI) as f32;
+                    // Head first down the shaft, feet on its wall.
+                    self.set_body(a, p, [0.0, 1.0, 0.0], [libm::cosf(th), 0.0, libm::sinf(th)]);
                     self.activity[a] = activity::EXPLORING;
                     self.hold[a] = 0;
                     self.lock[a] = 1;
                     down += 1;
                     self.stats.went_down += 1;
-                    let c = Self::cell(self.ants.x[a], self.ants.y[a]).unwrap_or(0);
+                    let c = Self::cell(p).unwrap_or(0);
                     self.log(a, log::WENT_DOWN, c);
                 }
             }
         }
         self.stats.underground_now = down as u32;
-        // The surface along the slice, for drawing: soil pellets in the surface cell above each column.
-        for c in 0..WIDTH {
+        // The surface along the line through the entrance, for the side view.
+        for c in 0..W {
             let wx = hx + (c as f32 + 0.5 - self.entrance_x as f32) * CELL;
             self.mound[c] = match w.cell_at(wx, hy) {
                 Some(i) if w.material_type[i] == material::SOIL => f32::from(w.material_count[i]),
@@ -545,7 +667,7 @@ impl Underground {
         eat(&self.soil);
         eat(&self.loose);
         eat(&self.lock);
-        for v in self.ants.x.iter().chain(&self.ants.y) {
+        for v in &self.pos {
             eat(&v.to_le_bytes());
         }
         h
