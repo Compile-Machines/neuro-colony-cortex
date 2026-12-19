@@ -84,13 +84,21 @@ fn personal_learning_during_life_does_not_harm_a_pretrained_colony() {
 fn evolution_improves_on_unseen_worlds() {
     let (pre, _) = pretrained();
     let cfg = EvolveConfig { population: 12, worlds_per_eval: 1, ticks: 1000, ant_count: 80, ..Default::default() };
-    // From random brains: beats an untrained colony.
-    let mut evo = Evolution::new(cfg.clone(), None);
-    for _ in 0..6 {
-        run_generation(&mut evo);
+    // From random brains: better than untrained ones, for several starts. So short a run mostly
+    // stops them doing harm (bumping, wading); it seldom finds foraging. Schooling does that.
+    let (mut v_untrained, mut v_evolved) = (0.0, 0.0);
+    for seed in 1..=4 {
+        let cfg = EvolveConfig { seed, ..cfg.clone() };
+        let start = Brain::random(&mut Rng::new(derive_seed(seed, &[3]))).genome().to_vec();
+        let mut evo = Evolution::new(cfg.clone(), None);
+        for _ in 0..6 {
+            run_generation(&mut evo);
+        }
+        let (u, e) = (validate(&cfg, &start, 3), validate(&cfg, &evo.best, 3));
+        println!("unseen worlds, start {seed}: untrained {u:.1}, evolved from random {e:.1}");
+        assert!(e > u);
+        (v_untrained, v_evolved) = (v_untrained + u, v_evolved + e);
     }
-    let (v_untrained, v_evolved) = (validate(&cfg, &untrained(), 3), validate(&cfg, &evo.best, 3));
-    println!("unseen worlds: untrained {v_untrained:.1}, evolved from random {v_evolved:.1}");
     assert!(v_evolved > v_untrained + 50.0);
     // From the pretrained brain: improves on it.
     let mut evo = Evolution::new(cfg.clone(), Some(pre.clone()));

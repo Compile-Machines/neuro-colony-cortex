@@ -32,6 +32,10 @@ function describe(e: UndergroundFrame['events'][number], ground: number): string
       return `Ant ${e.ant} took food from the store`;
     case UgEvent.LeftFood:
       return `Ant ${e.ant} put food down at depth ${depth}`;
+    case UgEvent.Starved:
+      return `Ant ${e.ant} starved`;
+    case UgEvent.DiedOld:
+      return `Ant ${e.ant} died of old age`;
     case UgEvent.Hatched:
       return `A new worker hatched: ant ${e.ant}`;
     default:
@@ -125,7 +129,7 @@ export function NestPanel({
       </div>
       {nest && (
         <>
-          <Row label="Ants underground now" value={`${nest.stats.undergroundNow} of ${nest.colony}`} />
+          <Row label="Ants underground now" value={`${nest.stats.undergroundNow} of ${nest.living}`} />
           <Row label="Trips down, back up" value={`${nest.stats.wentDown.toLocaleString()}, ${nest.stats.cameUp.toLocaleString()}`} />
           <Row label="Soil dug" value={`${nest.stats.pelletsDug.toLocaleString()} pellets`} />
           <Row label="Carried up and out" value={nest.stats.pelletsCarriedUp.toLocaleString()} />
@@ -133,6 +137,21 @@ export function NestPanel({
           <Row label="Deepest point" value={`${nest.stats.maxDepth} cells down`} />
 
           {nest.queen && <QueenSection q={nest.queen} />}
+
+          {nest.life && (
+            <>
+              <h3 className="mt-4 mb-1 text-xs font-medium">Workers</h3>
+              <Row label="Alive now" value={nest.living.toLocaleString()} />
+              <Row label="Close to starving" value={nest.hungryWorkers.toLocaleString()} />
+              <Row label="Meals they ate" value={nest.life.meals.toLocaleString()} />
+              <Row label="Died of hunger, of old age" value={`${nest.life.diedHungry.toLocaleString()}, ${nest.life.diedOld.toLocaleString()}`} />
+              <p className="mt-1 text-xs text-muted">
+                A full worker starves after 20 minutes without food and lives 30 to 50 minutes. It feels its own hunger and can
+                swallow food in its jaws; when to eat, carry or give food away is up to its network. The colony lasts only
+                while it raises young faster than workers die.
+              </p>
+            </>
+          )}
 
           <h3 className="mt-4 mb-1 text-xs font-medium">Where the dug soil is</h3>
           <Row label="On the surface (the mound)" value={nest.soil.surface.toLocaleString()} />

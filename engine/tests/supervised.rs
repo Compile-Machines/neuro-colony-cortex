@@ -28,7 +28,8 @@ fn bptt_gradient_matches_finite_differences() {
     let mut checked = 0;
     let mut worst = 0.0f64;
     for i in (0..cortex_engine::brain::COLONY).step_by(3) {
-        let eps = 1e-2f32;
+        // Large enough that rounding in 32-bit numbers does not drown small gradients.
+        let eps = 3e-2f32;
         let mut p = base.clone();
         p[i] += eps;
         let mut m = base.clone();

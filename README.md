@@ -35,8 +35,8 @@ shared with the desktop app.
 
 - **World (left of centre):** 3D or flat map. Drag to orbit, scroll to zoom. Click an ant to
   select it; "Follow ant" gives a chase camera.
-- **Colony brain (right of centre):** every ant is a cluster of its 32 real neurons
-  (18 senses blue, 12 memory violet, 6 actions gold, 1 colony neuron in its job colour).
+- **Colony brain (right of centre):** every ant is a cluster of its 50 real neurons
+  (22 senses blue, 20 memory violet, 7 actions gold, 1 colony neuron in its job colour).
   Clusters sit where their ants are (a topographic map), so ants that meet are neighbours and
   the links between them are short. Brightness is the real value; a pulse runs along a link
   only when the engine reports a spike crossing it. Click a cluster to select that ant.
@@ -75,7 +75,7 @@ their tunnels, so from inside the soil the near walls fall away and the tunnels 
 camera show; a lamp travels with the camera, and the surface is hidden while it is underground. Simplified: soil does not cave in, one entrance, the food store is at the entrance.
 
 **The queen** (`engine/src/queen.rs`) lives in the founding chamber while the nest is open.
-She lays at most one egg every 15 simulated seconds: the first 8 from her founding reserve,
+She lays at most one egg every 10 simulated seconds: the first 8 from her founding reserve,
 then each costs 2 food the foragers delivered, so the colony grows as fast as it forages.
 Egg 30 s, larva 45 s, pupa 30 s, then a new worker joins the colony underground with the
 founding brain plus its own small differences (not what older ants learned). Up to 1000 ants.
@@ -94,6 +94,17 @@ Designed by hand: the body, the senses, the queen's rules, and what counts as re
 Make a new one: `cargo run --release --example evolve_nest -- out.json 100 40 2 4000 100 1`. Check it:
 `cargo run --release --example care_eval -- out.json 12 12000 200 900 40`. Tests: `engine/tests/care.rs`.
 
+**Hunger and old age** (`engine/src/life.rs`, on together with caring): a full worker starves after
+20 simulated minutes without food and dies of old age at 30 to 50 minutes, so a colony lasts only
+while it feeds itself and raises young. An ant feels its own hunger and age, and has an "eat" action
+that swallows food in its jaws if it has room for it. When to eat, carry or give food away is up to its
+network. Newborns take the places of the dead, each with its own brain.
+
+**Harder worlds** (presets): "Behind the wall" and "Across the water" put all food past a wall or deep
+water with two gaps, in different places for every seed; in "Food runs out" a patch eaten bare is gone
+and a new one appears elsewhere. Antennae feel walls and deep water to each side. Nothing tells ants
+where the gaps are.
+
 ## Following and inspecting one ant
 
 Click an ant (in 3D, Map or Nest). The brain panel shows that ant's own network in 3D: senses,
@@ -105,8 +116,8 @@ Map and Nest), and follows it down into the cutaway when it goes underground. Es
 
 ## Machine learning (all from scratch, no ML libraries)
 
-The ant brain is a small recurrent network (18 senses, 12 memory neurons in mirrored
-left/right halves, 6 actions). Every ant has its own copy: at birth, the founding brain plus
+The ant brain is a small recurrent network (22 senses, 20 memory neurons in mirrored
+left/right halves, 7 actions; brains saved by older versions still load and act the same). Every ant has its own copy: at birth, the founding brain plus
 small random differences (`brain::individual`), so no two ants are wired alike. (32 memory
 neurons were measured and not kept: 2.5 to 3 times slower and worse at imitation for the same
 training.) Three kinds of learning:
@@ -170,8 +181,9 @@ still appear. Nothing leaves the machine.
   - `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data `WorldConfig` (+ presets)
   - `water.rs` height-field water: flows downhill, walls stop it, material slows it, gaps leak
   - `field.rs` trail pheromone and food scent: spread and evaporate
-  - `ants.rs` senses (18 inputs) and actions (6 outputs); `controller.rs` decides outputs
-  - `brain.rs` recurrent ant network (12 memory neurons) from a flat genome
+  - `ants.rs` senses (22 inputs) and actions (7 outputs); `controller.rs` decides outputs
+  - `brain.rs` recurrent ant network (20 memory neurons) from a flat genome
+  - `life.rs` hunger, eating, old age; `queen.rs` queen and brood; `underground.rs` the nest
   - `colony.rs` colony brain: each ant is a spiking neuron; encounters make temporary links
   - `edit.rs` sandbox edits (paint, erase, remove ants)
   - `instinct.rs` the demonstrator; `supervised.rs` pretraining; `learning.rs` rewards and

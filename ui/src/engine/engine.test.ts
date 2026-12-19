@@ -104,7 +104,7 @@ describe('learning in WebAssembly', () => {
   it('the queen adds workers, and the wrapper sees the colony grow', async () => {
     const { engine, s } = await setup(5, 100);
     const sim = engine.createSim({ ...s, world: engine.info.presets.find((p) => p.id === 'foraging')!.config });
-    sim.setUnderground(5, 40);
+    sim.setUnderground(5, 100); // room for all: young hatch only when there is a free place below
     sim.step(300 + 450 + 300 + 500);
     const u = sim.underground(false)!;
     expect(u.queen).not.toBeNull();

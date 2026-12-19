@@ -66,7 +66,7 @@ export function Inspector({ frame, ant, info, onClear }: { frame: LiveFrame | nu
   if (!frame.antAlive[ant]) {
     return (
       <p className="text-sm text-muted">
-        Ant {ant} was removed. <button className="underline" onClick={onClear}>Clear</button>
+        Ant {ant} is dead. <button className="underline" onClick={onClear}>Clear</button>
       </p>
     );
   }

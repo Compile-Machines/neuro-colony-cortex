@@ -66,7 +66,7 @@ export interface LiveFrame {
   antJob: Uint8Array;
   antCarry: Uint8Array;
   antAlive: Uint8Array;
-  /** Every ant's neurons, flat: count*13 inputs, count*12 hidden, count*6 outputs. */
+  /** Every ant's neurons, flat: BRAIN_LAYOUT nI inputs, nH hidden and nO outputs per ant. */
   antInputs: Float32Array;
   antHidden: Float32Array;
   antOutputs: Float32Array;

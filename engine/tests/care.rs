@@ -171,10 +171,11 @@ fn hard_worlds_are_hard_but_can_be_crossed() {
         for seed in 0..6 {
             let setup = SimSetup { world: cfg.clone(), ant_count: 50, seed, pheromones_enabled: true, controller: ControllerKind::Random, genome: None, brain_label: None };
             let mut s = Simulation::new(&setup);
+            let w = &s.world;
+            assert!((0..w.size).filter(|&c| w.food[c] > 0).all(|c| (c % w.width) as f32 >= w.food_from_x - 12.0));
             s.run(4000); // water settles and evaporates
             let w = &s.world;
             let free = |c: usize| w.wall[c] == 0 && w.water[c] <= WADE_DEPTH;
-            assert!((0..w.size).filter(|&c| w.food[c] > 0).all(|c| (c % w.width) as f32 >= w.food_from_x - 12.0));
             let x = (w.width as f64 * 0.48) as usize + 1;
             let open = (0..w.height).filter(|y| free(y * w.width + x)).count();
             assert!((8..=40).contains(&open), "{name} seed {seed}: {open} of {} cells open", w.height);

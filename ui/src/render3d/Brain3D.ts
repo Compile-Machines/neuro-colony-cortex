@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { BRAIN_LAYOUT } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import type { LiveFrame } from '../workers/protocol';
 
 /**
  * The colony as one brain, in 3D.
  *
- * Every ant is a small cluster of its own 32 neurons: 13 sense (blue), 12
- * hidden memory (violet), 6 action (gold) and its colony neuron (job colour).
+ * Every ant is a small cluster of its own 50 neurons: 22 sense (blue), 20
+ * hidden memory (violet), 7 action (gold) and its colony neuron (job colour).
  *
  * Layout is topographic, like the body maps found in real brains: the colony
  * map is warped onto a two-lobed brain shape, so each ant's cluster sits where
@@ -25,7 +26,7 @@ import type { LiveFrame } from '../workers/protocol';
  *   points don't saturate.
  */
 
-const N_IN = 13, N_HID = 12, N_OUT = 6;
+const { nI: N_IN, nH: N_HID, nO: N_OUT } = BRAIN_LAYOUT;
 const PER_ANT = N_IN + N_HID + N_OUT + 1;
 const MAX_LINKS = 12_000;
 const MAX_PULSES = 6_000;

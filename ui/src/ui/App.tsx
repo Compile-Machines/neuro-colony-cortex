@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
-import { Tool } from '../engine/engine';
+import { BRAIN_LAYOUT, Tool } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import type { FollowMode, Interaction } from '../render3d/World3D';
 import type { LiveFrame, RunRequest, SimSpeed } from '../workers/protocol';
@@ -29,7 +29,7 @@ function nestLines(f: LiveFrame | null): string[] {
   if (q) {
     const st = q.stats;
     lines.push(
-      `Queen: ${st.eggsLaid} eggs laid and ${st.workersBorn} new workers born so far; brood now ${st.eggs} eggs, ${st.larvae} larvae, ${st.pupae} pupae. Colony size now ${u.colony} ants.`,
+      `Queen: ${st.eggsLaid} eggs laid and ${st.workersBorn} new workers born so far; brood now ${st.eggs} eggs, ${st.larvae} larvae, ${st.pupae} pupae. Colony size now ${u.living} living ants.`,
       st.reserve > 0
         ? `The queen is still laying from her founding reserve (${st.reserve} eggs left).`
         : `Her founding reserve is used up: each egg now costs ${q.rules.eggCost} food, and ${st.foodStore} food is in the store.`,
@@ -39,6 +39,10 @@ function nestLines(f: LiveFrame | null): string[] {
         `Ants brought ${st.queenMeals} meals to the queen and ${st.larvaMeals} to larvae so far. Hungry now: ${st.queenHungry ? 'the queen and ' : ''}${st.larvaeHungry} larvae. Larvae starved so far: ${st.larvaeStarved}.`,
       );
   }
+  if (u.life)
+    lines.push(
+      `Workers get hungry and old. Died of hunger so far: ${u.life.diedHungry}; of old age: ${u.life.diedOld}. Meals workers ate themselves: ${u.life.meals}. Workers close to starving now: ${u.hungryWorkers}.`,
+    );
   return lines;
 }
 
@@ -254,7 +258,7 @@ export function App() {
   };
 
   const alive = s?.stats.antsAlive ?? 0;
-  const neurons = alive * 32;
+  const neurons = alive * (BRAIN_LAYOUT.nI + BRAIN_LAYOUT.nH + BRAIN_LAYOUT.nO + 1);
 
   return (
     <div
