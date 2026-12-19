@@ -10,13 +10,13 @@ const MAX_WORKERS = 400;
 const MAX_LOOSE = 1500;
 const GAIT_PER_UNIT = 24;
 
-const SOIL: [number, number, number][] = [
-  [0.44, 0.31, 0.21],
-  [0.36, 0.25, 0.17],
-  [0.29, 0.2, 0.14],
-];
-const ROCK: [number, number, number] = [0.41, 0.39, 0.36];
-const BACK: [number, number, number] = [0.13, 0.095, 0.07];
+type RGB = [number, number, number];
+/** Screen (sRGB) colours, converted to the linear values vertex colours need. */
+const lin = (c: RGB): RGB => c.map((v) => Math.pow(v, 2.2)) as RGB;
+const SOIL: RGB[] = [lin([0.43, 0.31, 0.21]), lin([0.37, 0.26, 0.18]), lin([0.3, 0.21, 0.15])];
+const ROCK: RGB = lin([0.5, 0.48, 0.45]);
+/** Back wall of a tunnel: dark, so the tunnels read as hollow. */
+const BACK: RGB = lin([0.1, 0.075, 0.055]);
 
 function grain(i: number): number {
   let h = Math.imul(i ^ 0x5bd1e995, 0x27d4eb2d);
@@ -33,7 +33,8 @@ function grain(i: number): number {
 export class Nest3D {
   readonly group = new THREE.Group();
   private block: THREE.Mesh | null = null;
-  private blockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  /** Unlit: the faces carry their own shading, so the front of the nest is readable from any light. */
+  private blockMat = new THREE.MeshBasicMaterial({ vertexColors: true });
   private builtFor = -1;
   private workers: THREE.InstancedMesh;
   private gait: THREE.InstancedBufferAttribute;
@@ -74,10 +75,16 @@ export class Nest3D {
     this.group.visible = on && !!this.lastFrame;
   }
 
-  /** A view from the front and a little above, looking into the nest. */
-  viewpoint(): { pos: THREE.Vector3; target: THREE.Vector3 } {
-    const target = new THREE.Vector3(this.at.x, this.at.ground - 7, this.at.z);
-    return { target, pos: new THREE.Vector3(this.at.x + 6, this.at.ground + 6, this.at.z + 30) };
+  /** A view from the front and a little above that fits the whole nest in `camera`'s view. */
+  viewpoint(camera: THREE.PerspectiveCamera): { pos: THREE.Vector3; target: THREE.Vector3 } {
+    const u = this.lastFrame;
+    const w = u ? u.width * CS : 48, h = u ? (u.height - u.ground) * CS : 27;
+    const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    // Fit the depth; fit the width too unless the panel is narrow (then the sides are cropped).
+    const fitH = h / 2 / t;
+    const d = Math.max(fitH, Math.min(w / 2 / (t * camera.aspect), fitH * 1.5)) * 1.08;
+    const target = new THREE.Vector3(this.at.x, this.at.ground - h * 0.45, this.at.z);
+    return { target, pos: new THREE.Vector3(this.at.x + d * 0.12, target.y + d * 0.22, this.at.z + d) };
   }
 
   private cx(u: UndergroundFrame, x: number): number {
@@ -114,7 +121,7 @@ export class Nest3D {
       this.block.geometry.dispose();
     }
     const pos: number[] = [], col: number[] = [], nrm: number[] = [];
-    const quad = (p: number[][], n: number[], c: [number, number, number], g: number) => {
+    const quad = (p: number[][], n: number[], c: RGB, g: number) => {
       for (const k of [0, 1, 2, 0, 2, 3]) {
         pos.push(...p[k]);
         nrm.push(...n);

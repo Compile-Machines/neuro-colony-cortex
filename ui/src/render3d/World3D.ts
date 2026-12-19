@@ -571,7 +571,7 @@ export class World3D {
     this.nest3d.update(this.frame?.underground ?? null);
     if (on) {
       this.savedView = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
-      const v = this.nest3d.viewpoint();
+      const v = this.nest3d.viewpoint(this.camera);
       this.camera.position.copy(v.pos);
       this.controls.target.copy(v.target);
       // Free to look up at the nest from below the ground.
@@ -595,6 +595,8 @@ export class World3D {
     // Seen through the ground, a bright sky would read as holes; underground is dark.
     this.scene.background = on ? this.underBg : this.sky;
     if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.set(on ? 0x1b1713 : 0xdfe8ee);
+    // Trees and hills would stand between the camera and the nest.
+    for (const o of this.scenery.children) if (o !== this.groundPlane) o.visible = !on;
     for (const m of [this.terrain?.material, this.groundPlane?.material]) {
       if (!(m instanceof THREE.MeshStandardMaterial)) continue;
       m.transparent = on;
