@@ -18,6 +18,19 @@ A local web app where an ant colony works as one brain. A simplified model, not 
 URL options: `?preset=stream&seed=7&ants=400&speed=3&autoplay=1&brain=random&view=map&ant=7&follow=1`
 (speed index: 0=1x, 1=2x, 2=5x, 3=20x, 4=max)
 
+## Desktop app
+
+The same UI in its own window (Electron). It asks for the fast graphics card, which browsers on
+laptops with two cards usually don't use. Run `npm install` in `ui` once first, then:
+
+    cd desktop
+    npm install
+    npm start          # builds the engine and UI, then opens the window
+    npm run open       # opens the last build without rebuilding
+
+F11 is full screen, F12 opens the developer tools. Brains and layout saved in a browser are not
+shared with the desktop app.
+
 ## Sandbox
 
 - **World (left of centre):** 3D or flat map. Drag to orbit, scroll to zoom. Click an ant to
