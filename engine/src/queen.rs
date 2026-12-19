@@ -89,9 +89,10 @@ impl Queen {
         }
     }
 
-    /// One tick. `food_delivered` is the colony's running total. Returns where each worker that
-    /// hatched this tick should appear (the caller adds the ants).
-    pub fn step(&mut self, tick: u64, food_delivered: u64, colony: usize) -> Vec<[f32; 3]> {
+    /// One tick. `food_delivered` is the colony's running total; `room` is how many more ants
+    /// fit underground now (a pupa waits to hatch while the nest is full). Returns where each
+    /// worker that hatched this tick should appear (the caller adds the ants).
+    pub fn step(&mut self, tick: u64, food_delivered: u64, colony: usize, room: usize) -> Vec<[f32; 3]> {
         let delivered = food_delivered.saturating_sub(self.food_base);
         self.stats.food_store = delivered.saturating_sub(self.stats.food_used);
 
@@ -99,7 +100,7 @@ impl Queen {
         let mut born = Vec::new();
         let mut n = colony;
         self.brood.retain(|b| {
-            if b.stage(tick) == 3 && n < MAX_ANTS {
+            if b.stage(tick) == 3 && n < MAX_ANTS && born.len() < room {
                 born.push(b.pos);
                 n += 1;
                 false

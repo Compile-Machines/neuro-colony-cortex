@@ -98,4 +98,17 @@ describe('learning in WebAssembly', () => {
     };
     expect(run(true)).toEqual(run(false));
   }, 60_000);
+
+  it('the queen adds workers, and the wrapper sees the colony grow', async () => {
+    const { engine, s } = await setup(5, 100);
+    const sim = engine.createSim({ ...s, world: engine.info.presets.find((p) => p.id === 'foraging')!.config });
+    sim.setUnderground(5, 40);
+    sim.step(300 + 450 + 300 + 500);
+    const u = sim.underground(false)!;
+    expect(u.queen).not.toBeNull();
+    expect(u.queen!.stats.workersBorn).toBeGreaterThan(0);
+    expect(sim.antCount).toBe(100 + u.queen!.stats.workersBorn);
+    expect(sim.f32(Field.AntX).length).toBe(sim.antCount);
+    expect(u.queen!.brood.length % 4).toBe(0);
+  });
 });

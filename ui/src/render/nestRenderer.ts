@@ -15,6 +15,9 @@ const SOIL = [
 const ROCK = [104, 99, 92];
 const TUNNEL = [26, 19, 14];
 const SPOIL = [140, 104, 72];
+/** Brood by stage: egg (pearly), larva (cream), pupa (tan cocoon). */
+export const BROOD_COLORS = ['#efe9dc', '#e6d7b3', '#c9a676'] as const;
+const QUEEN_HALO = 'rgba(217, 168, 91, 0.22)';
 
 /** Stable per-cell texture noise in -1..1. */
 function grain(i: number): number {
@@ -242,6 +245,7 @@ export class NestRenderer {
       ctx.fill();
     }
 
+    this.drawQueen(f, ox, oy, s, dpr);
     for (let a = 0; a < f.workers; a++) this.drawAnt(f, a, ox, oy, s);
     if (sel >= 0) {
       ctx.strokeStyle = '#ffd98a';
@@ -271,6 +275,80 @@ export class NestRenderer {
       ctx.fill();
       ctx.fillStyle = '#ece7df';
       ctx.fillText(text, tx + 8 * dpr, ty + 16 * dpr);
+    }
+  }
+
+  /** The queen (large, long abdomen) and her brood: eggs, larvae and pupae, from the engine. */
+  private drawQueen(f: UndergroundFrame, ox: number, oy: number, s: number, dpr: number): void {
+    const q = f.queen;
+    if (!q) return;
+    const ctx = this.ctx;
+    const b = q.brood;
+    for (let i = 0; i + 3 < b.length; i += 4) {
+      const x = ox + b[i] * s, y = oy + (b[i + 1] + f.ground) * s, st = b[i + 3];
+      const r = Math.max(1.5, s * (st === 0 ? 0.16 : st === 1 ? 0.26 : 0.3));
+      ctx.fillStyle = BROOD_COLORS[st] ?? BROOD_COLORS[0];
+      ctx.beginPath();
+      ctx.ellipse(x, y, r * (st === 2 ? 1.5 : 1.25), r, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      if (st === 1) {
+        // Larva segments.
+        ctx.strokeStyle = 'rgba(120, 100, 70, 0.6)';
+        ctx.lineWidth = Math.max(0.6, r * 0.18);
+        ctx.beginPath();
+        ctx.moveTo(x - r * 0.3, y - r * 0.85);
+        ctx.lineTo(x - r * 0.3, y + r * 0.85);
+        ctx.moveTo(x + r * 0.35, y - r * 0.8);
+        ctx.lineTo(x + r * 0.35, y + r * 0.8);
+        ctx.stroke();
+      }
+    }
+    // The queen: about twice a worker's length, wings long gone, a big abdomen for laying.
+    const x = ox + q.pos[0] * s, y = oy + (q.pos[1] + f.ground) * s;
+    const L = Math.max(16, s * 3.2);
+    ctx.fillStyle = QUEEN_HALO;
+    ctx.beginPath();
+    ctx.arc(x, y, L * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.cos(q.heading) >= 0 ? 0 : Math.PI);
+    ctx.strokeStyle = '#2a1a12';
+    ctx.lineWidth = Math.max(1, L * 0.05);
+    ctx.beginPath();
+    for (const lx of [-0.02, 0.1, 0.2]) {
+      for (const sgn of [-1, 1]) {
+        ctx.moveTo(lx * L, 0);
+        ctx.lineTo((lx - 0.1) * L, sgn * 0.3 * L);
+      }
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#5e2c17';
+    ctx.beginPath();
+    ctx.ellipse(-0.25 * L, 0, 0.3 * L, 0.17 * L, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(0.1 * L, 0, 0.13 * L, 0.09 * L, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(0.3 * L, 0, 0.08 * L, 0.075 * L, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Abdomen bands.
+    ctx.strokeStyle = 'rgba(217, 168, 91, 0.45)';
+    ctx.lineWidth = Math.max(0.8, L * 0.025);
+    ctx.beginPath();
+    for (const bx of [-0.38, -0.25, -0.12]) {
+      ctx.moveTo(bx * L, -0.15 * L);
+      ctx.lineTo(bx * L, 0.15 * L);
+    }
+    ctx.stroke();
+    ctx.restore();
+    if (s >= 5) {
+      ctx.font = `${11 * dpr}px Inter, "Segoe UI", system-ui, sans-serif`;
+      ctx.fillStyle = 'rgba(236, 231, 223, 0.8)';
+      ctx.textAlign = 'center';
+      ctx.fillText('Queen', x, y + L * 0.55 + 12 * dpr);
+      ctx.textAlign = 'start';
     }
   }
 

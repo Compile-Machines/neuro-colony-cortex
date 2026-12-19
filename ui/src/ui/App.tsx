@@ -3,7 +3,7 @@ import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
 import { Tool } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import type { FollowMode, Interaction } from '../render3d/World3D';
-import type { RunRequest, SimSpeed } from '../workers/protocol';
+import type { LiveFrame, RunRequest, SimSpeed } from '../workers/protocol';
 import { BrainView } from './BrainView';
 import { btn, btnLink, btnPrimary, FieldLabel, Listbox, Panel, Row, Segmented, Toggle } from './controls';
 import { Inspector } from './Inspector';
@@ -19,6 +19,24 @@ import { useSimulation } from './useSimulation';
 import { World3DView, WorldMapView } from './WorldView';
 
 const JOB_KEYS = ['jobSearching', 'jobCarrying', 'jobBuilding', 'jobResting'];
+
+/** The underground nest and its queen, worded for the colony reports (only engine numbers). */
+function nestLines(f: LiveFrame | null): string[] {
+  const u = f?.underground;
+  if (!u) return [];
+  const lines = [`Underground nest: ${u.stats.undergroundNow} ants below ground now, ${u.stats.pelletsDug} soil pellets dug so far, deepest point ${u.stats.maxDepth} cells down.`];
+  const q = u.queen;
+  if (q) {
+    const st = q.stats;
+    lines.push(
+      `Queen: ${st.eggsLaid} eggs laid and ${st.workersBorn} new workers born so far; brood now ${st.eggs} eggs, ${st.larvae} larvae, ${st.pupae} pupae. Colony size now ${u.colony} ants.`,
+      st.reserve > 0
+        ? `The queen is still laying from her founding reserve (${st.reserve} eggs left).`
+        : `Her founding reserve is used up: each egg now costs ${q.rules.eggCost} delivered food, and ${st.foodStore} delivered food is waiting (${Math.floor(st.foodStore / q.rules.eggCost)} eggs' worth).`,
+    );
+  }
+  return lines;
+}
 
 /** Background training, worded for the colony reports (only real numbers from the training state). */
 function trainingLines(t: ReturnType<typeof useTraining>): string[] {
@@ -70,6 +88,7 @@ const LEFT_MIN = 180, LEFT_MAX = 520, RIGHT_MIN = 260, RIGHT_MAX = 700;
 /** Width of a divider column, and the page padding (p-2). */
 const DIVIDER = 10, PAD = 8;
 const MAX_ANTS = 1000;
+const MINDS_DEFAULT = true;
 
 export function App() {
   const [preset, setPreset] = useState(params.get('preset') ?? 'foraging');
@@ -81,12 +100,16 @@ export function App() {
   /** A trained brain loaded into the sandbox (null = the untrained one for this seed). */
   const [loaded, setLoaded] = useState<BrainRecord | null>(null);
   const [learnOn, setLearnOn] = useState(false);
+  /** Each ant keeps its own memory and chooses its own goals (engine/src/mind.rs). */
+  const [mindsOn, setMindsOn] = useState(MINDS_DEFAULT);
   const [learnRate, setLearnRate] = useState(0.001);
   const [signals, setSignalsState] = useState({ pheromones: true, antSignals: true, colonySignal: true });
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
   const [view, setView] = useState<'3d' | 'map' | 'nest'>(params.get('view') === 'map' ? 'map' : params.get('view') === 'nest' ? 'nest' : '3d');
   const [nestWorkers, setNestWorkersState] = useState(40);
   const [cutaway, setCutaway] = useState(false);
+  /** Spectator camera in 3D: fly anywhere, through soil. */
+  const [spectate, setSpectate] = useState(params.get('spectate') === '1');
   /** With an ant selected: show its own network, or the whole colony. */
   const [brainTab, setBrainTab] = useState<'ant' | 'colony'>('ant');
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
@@ -130,17 +153,27 @@ export function App() {
   const training = useTraining();
   // Escape stops following; deselecting (or clicking empty ground) stops it too.
   useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && setFollow('off');
+    // While the mouse is captured for looking, the browser takes Escape to release it; the next
+    // Escape leaves the spectator camera.
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setFollow('off');
+      if (!document.pointerLockElement) setSpectate(false);
+    };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);
   useEffect(() => {
     if (selected === null) setFollow('off');
   }, [selected]);
-  // The worker sends the selected ant's own weights only while its network is on screen.
+  // The worker sends the selected ant's own weights and mind (the inspector shows the mind).
+  const watched = brain === 'neural' ? selected : null;
   useEffect(() => {
-    sim.watchAnt(showAntBrain ? selected : null);
-  }, [showAntBrain, selected]);
+    sim.watchAnt(watched);
+  }, [watched]);
+  useEffect(() => {
+    sim.setMinds(mindsOn);
+  }, [mindsOn]);
   const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
   const reporter = useReporter({
@@ -153,6 +186,7 @@ export function App() {
       brainLabel: s?.controller ?? '',
       signals,
       learnRate,
+      nest: nestLines(s),
     },
     training: trainingLines(training),
   });
@@ -312,6 +346,7 @@ export function App() {
           </label>
           <button className={`${btn} mt-2 w-full`} onClick={() => sim.removeFraction(removePct / 100)}>Remove {removePct}% now</button>
           <div className="mt-3">
+            <Toggle label="Own decisions" checked={mindsOn} onChange={setMindsOn} hint="Each ant remembers places, weighs its goals and learns from the outcome (network brains only)" />
             <Toggle label="Pheromones" checked={signals.pheromones} onChange={(v) => setSignal('pheromones', v)} />
             <Toggle label="Ant-to-ant signals" checked={signals.antSignals} onChange={(v) => setSignal('antSignals', v)} hint="Spikes carried between ants that touch" />
             <Toggle label="Colony signal" checked={signals.colonySignal} onChange={(v) => setSignal('colonySignal', v)} hint="Average colony activity fed back to every ant" />
@@ -380,7 +415,7 @@ export function App() {
               })()}
             </>
           ) : view === '3d' ? (
-            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} cutaway={cutaway} onCutaway={setCutaway} />
+            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={spectate ? 'off' : follow} cutaway={cutaway} onCutaway={setCutaway} spectate={spectate} onSpectate={setSpectate} />
           ) : (
             <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
           )}
@@ -391,6 +426,11 @@ export function App() {
             {view === '3d' && (
               <button aria-pressed={cutaway} onClick={() => setCutaway(!cutaway)} className={`${btn} ${cutaway ? 'border-accent text-accent' : ''}`}>
                 {cutaway ? 'Hide nest' : 'Show nest'}
+              </button>
+            )}
+            {view === '3d' && (
+              <button aria-pressed={spectate} onClick={() => setSpectate(!spectate)} className={`${btn} ${spectate ? 'border-accent text-accent' : ''}`}>
+                {spectate ? 'Leave spectator' : 'Spectator'}
               </button>
             )}
             {selected !== null && (
@@ -410,7 +450,9 @@ export function App() {
           </div>
           {view !== 'map' && (
             <p className="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md bg-canvas/80 px-2 py-1 text-xs text-muted">
-              {view === '3d' ? 'Drag to orbit, scroll to zoom, right-drag to pan' : 'Scroll to zoom, drag to pan, double-click to reset. Hover an ant to see what it is doing, click to select it'}
+              {view === '3d' && spectate
+                ? 'Spectator: W A S D fly, Space up, Shift down, Ctrl faster. Click to look with the mouse (or drag), scroll for speed, Esc to leave'
+                : view === '3d' ? 'Drag to orbit, scroll to zoom, right-drag to pan' : 'Scroll to zoom, drag to pan, double-click to reset. Hover an ant to see what it is doing, click to select it'}
             </p>
           )}
         </div>

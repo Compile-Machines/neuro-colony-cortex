@@ -7,7 +7,11 @@ import { AntEvent } from '../engine/engine';
 import type { LiveFrame, StaticFrame } from '../workers/protocol';
 import { Nest3D } from './Nest3D';
 import { createAntGeometry, createAntMaterial } from './antModel';
+import { SoilMound } from './soilMound';
+import { groundMaterial, PLAIN_Y, SKIRT, smoothHeight, softenHeights, Terrain, Water } from './terrain3d';
 
+/** Colour of the plain around the map. */
+const PLAIN_COLOR = 0xbfae8c;
 /** Vertical exaggeration: engine height units -> scene units (1 cell = 1 unit). */
 const HS = 3;
 const ANT_SCALE = 1.1;
@@ -62,23 +66,6 @@ function skyTexture(): THREE.Texture {
   return t;
 }
 
-/** Grid mesh with one vertex per cell centre. */
-function gridGeometry(w: number, h: number): THREE.BufferGeometry {
-  const g = new THREE.BufferGeometry();
-  const pos = new Float32Array(w * h * 3);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) pos.set([x + 0.5, 0, y + 0.5], (y * w + x) * 3);
-  const idx: number[] = [];
-  for (let y = 0; y < h - 1; y++) {
-    for (let x = 0; x < w - 1; x++) {
-      const i = y * w + x;
-      idx.push(i, i + w, i + 1, i + 1, i + w, i + w + 1);
-    }
-  }
-  g.setIndex(idx);
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  return g;
-}
-
 /**
  * Real-time 3D view of the colony (three.js / WebGL). Everything the colony
  * does comes from engine frames; this class only draws it. Ants are
@@ -95,7 +82,8 @@ export class World3D {
   private width = 0;
   private height = 0;
   private heights = new Float32Array(0); // scene y of the ground at each cell centre
-  private baseColors = new Float32Array(0);
+  private terrainObj: Terrain | null = null;
+  private waterObj: Water | null = null;
   private terrain: THREE.Mesh | null = null;
   private water: THREE.Mesh | null = null;
   private staticGroup = new THREE.Group();
@@ -103,7 +91,11 @@ export class World3D {
   private food: THREE.InstancedMesh | null = null;
   private twigs: THREE.InstancedMesh | null = null;
   private pebbles: THREE.InstancedMesh | null = null;
-  private soilHeaps: THREE.InstancedMesh | null = null;
+  /** Soil brought up: one smooth earth surface over the ground (see soilMound.ts). */
+  private mound = new SoilMound();
+  private soilGrid = new Uint8Array(0);
+  /** Nest entrance (grid cells), kept open in the mound. */
+  private hole: { x: number; y: number; r: number } | null = null;
 
   private ants: THREE.InstancedMesh;
   private gaitAttr: THREE.InstancedBufferAttribute;
@@ -141,6 +133,15 @@ export class World3D {
   private autoCutaway = false;
   /** Fires when the cutaway opens or closes by itself, so the toolbar can show it. */
   onCutawayChange: ((on: boolean) => void) | null = null;
+  /** Spectator camera (fly freely, through soil): called when it turns on or off by itself. */
+  onSpectatorChange: ((on: boolean) => void) | null = null;
+  private spectating = false;
+  private keys = new Set<string>();
+  private yaw = 0;
+  private pitch = 0;
+  /** Fly speed in world units per second (scroll to change). */
+  private flySpeed = 6;
+  private lastLoop = 0;
   private marker: THREE.Mesh;
   /** The nest underground, shown as a cutaway through the world at the entrance. */
   private nest3d = new Nest3D();
@@ -170,6 +171,8 @@ export class World3D {
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.bias = -0.0005;
+    // Slopes would otherwise shadow themselves in stripes (shadow acne).
+    sun.shadow.normalBias = 0.06;
     const sc = sun.shadow.camera;
     sc.left = sc.bottom = -90;
     sc.right = sc.top = 90;
@@ -229,6 +232,10 @@ export class World3D {
 
     canvas.addEventListener('pointerdown', this.onDown);
     canvas.addEventListener('pointermove', this.onMove);
+    canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    window.addEventListener('keydown', this.onKey);
+    window.addEventListener('keyup', this.onKey);
+    window.addEventListener('blur', this.onBlur);
     canvas.addEventListener('pointerup', this.onUp);
     canvas.addEventListener('pointerleave', this.onLeave);
 
@@ -262,41 +269,28 @@ export class World3D {
     this.height = H;
     const n = W * H;
 
-    // Terrain.
+    // Terrain: a smooth, detailed surface (terrain3d.ts), sloping down to the plain outside.
     this.heights = new Float32Array(n);
     let lo = Infinity, hi = -Infinity;
     for (const e of s.elevation) { if (e < lo) lo = e; if (e > hi) hi = e; }
     for (let i = 0; i < n; i++) this.heights[i] = (s.elevation[i] - lo) * HS;
-    const tg = gridGeometry(W, H);
-    const tp = tg.attributes.position.array as Float32Array;
-    for (let i = 0; i < n; i++) tp[i * 3 + 1] = this.heights[i];
-    tg.computeVertexNormals();
-    this.baseColors = new Float32Array(n * 3);
-    const span = hi - lo || 1;
-    const soilLo = new THREE.Color(0x8f7553), soilHi = new THREE.Color(0xcdb994), nestC = new THREE.Color(0x7a5a3c), c = new THREE.Color();
-    for (let i = 0; i < n; i++) {
-      c.copy(soilLo).lerp(soilHi, (s.elevation[i] - lo) / span);
-      if (s.nest[i]) c.lerp(nestC, 0.65);
-      this.baseColors.set([c.r, c.g, c.b], i * 3);
-    }
-    tg.setAttribute('color', new THREE.BufferAttribute(this.baseColors.slice(), 3));
-    this.terrain = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
+    // The drawn ground (and everything standing on it, water included) uses softened heights, so
+    // carved steps read as sloped banks. Water depth is laid on top of this same surface.
+    this.heights = softenHeights(this.heights, W, H);
+    const span = (hi - lo || 1) * HS;
+    const soilLo = new THREE.Color(0x8f7553), soilHi = new THREE.Color(0xcdb994), plainC = new THREE.Color(PLAIN_COLOR);
+    this.terrainObj = new Terrain(this.heights, W, H, s.nest, (x, y, out) => {
+      out.copy(soilLo).lerp(soilHi, Math.min(1, Math.max(0, smoothHeight(this.heights, W, H, x, y) / span)));
+      const outside = Math.max(0, -x, x - W, -y, y - H);
+      if (outside > 0) out.lerp(plainC, Math.min(1, outside / SKIRT));
+    });
+    this.terrain = this.terrainObj.mesh;
     this.xrayOn = false;
-    this.terrain.receiveShadow = true;
     this.staticGroup.add(this.terrain);
 
-    // Water surface: same grid, dry vertices sink below the ground.
-    const wg = gridGeometry(W, H);
-    (wg.attributes.position as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
-    // Per-vertex alpha: dry vertices are fully clear (they matter when the ground is see-through).
-    const wc = new THREE.BufferAttribute(new Float32Array(wg.attributes.position.count * 4).fill(1), 4);
-    wc.setUsage(THREE.DynamicDrawUsage);
-    wg.setAttribute('color', wc);
-    this.water = new THREE.Mesh(
-      wg,
-      new THREE.MeshStandardMaterial({ color: 0x2a7fd6, transparent: true, opacity: 0.78, roughness: 0.12, metalness: 0.15, vertexColors: true }),
-    );
-    this.water.receiveShadow = true;
+    // Water: its own surface over the map, meeting the banks in a smooth shoreline.
+    this.waterObj = new Water(this.heights, W, H, HS, new THREE.Color(0xcfe2f2));
+    this.water = this.waterObj.mesh;
     this.staticGroup.add(this.water);
 
     // Walls: stone blocks.
@@ -316,6 +310,7 @@ export class World3D {
     }
 
     // Nest entrance: a dark mound ring at the nest centre.
+    this.hole = null;
     let nx = 0, ny = 0, nc = 0;
     for (let i = 0; i < n; i++) if (s.nest[i]) { nx += i % W; ny += Math.floor(i / W); nc++; }
     if (nc) {
@@ -329,6 +324,7 @@ export class World3D {
       hole.rotation.x = -Math.PI / 2;
       hole.position.set(nx, this.heightAt(nx, ny) + 0.05, ny);
       this.staticGroup.add(ring, hole);
+      this.hole = { x: nx, y: ny, r: 1.1 };
       this.nest3d.place(nx, ny, W, (x, y) => this.heightAt(x, y));
     }
 
@@ -340,9 +336,8 @@ export class World3D {
     const pebGeo = new THREE.DodecahedronGeometry(0.3, 0);
     pebGeo.scale(1, 0.7, 1);
     this.pebbles = this.instanced(pebGeo, new THREE.MeshStandardMaterial({ color: 0xa9adb5, roughness: 0.75, flatShading: true }), n * 3);
-    // Soil piles: one low heap per cell, taller with each pellet put down there.
-    const heapGeo = new THREE.SphereGeometry(0.62, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
-    this.soilHeaps = this.instanced(heapGeo, new THREE.MeshStandardMaterial({ color: 0x8c6646, roughness: 1, flatShading: true }), n);
+    this.soilGrid = new Uint8Array(n);
+    if (!this.mound.mesh.parent) this.scene.add(this.mound.mesh);
 
     this.buildScenery(W, H);
 
@@ -367,9 +362,16 @@ export class World3D {
       if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
     });
     this.scenery.clear();
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ color: 0xbfae8c, roughness: 1 }));
+    // The plain around the map: same detailed ground shading, meeting the terrain's skirt.
+    const pg = new THREE.PlaneGeometry(900, 900);
+    const pc = new THREE.Color(PLAIN_COLOR);
+    const cols = new Float32Array(pg.attributes.position.count * 3);
+    for (let i = 0; i < cols.length; i += 3) cols.set([pc.r, pc.g, pc.b], i);
+    pg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    const plainUniforms = { uOverlay: { value: null }, uMapSize: { value: new THREE.Vector2(W, H) }, uOverlayOn: { value: 0 } };
+    const ground = new THREE.Mesh(pg, groundMaterial(plainUniforms));
     ground.rotation.x = -Math.PI / 2;
-    ground.position.set(W / 2, -0.4, H / 2);
+    ground.position.set(W / 2, PLAIN_Y - 0.02, H / 2);
     ground.receiveShadow = true;
     this.scenery.add(ground);
     this.groundPlane = ground;
@@ -416,71 +418,40 @@ export class World3D {
   }
 
   private clearStatic(): void {
-    for (const m of [this.food, this.twigs, this.pebbles, this.soilHeaps]) {
+    for (const m of [this.food, this.twigs, this.pebbles]) {
       if (m) { this.scene.remove(m); m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
     }
     this.staticGroup.traverse((o) => {
       if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
     });
     this.staticGroup.clear();
+    this.terrainObj?.uniforms.uOverlay.value?.dispose();
     this.terrain = this.water = null;
+    this.terrainObj = this.waterObj = null;
   }
 
-  /** Ground height at a continuous grid position (bilinear between cell centres). */
+  /** Ground height at a continuous grid position: the same smooth surface the terrain is drawn with. */
   heightAt(x: number, y: number): number {
-    const W = this.width, H = this.height;
-    const fx = Math.min(W - 1.001, Math.max(0, x - 0.5));
-    const fy = Math.min(H - 1.001, Math.max(0, y - 0.5));
-    const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
-    const i = y0 * W + x0, h = this.heights;
-    return (h[i] * (1 - tx) + h[i + 1] * tx) * (1 - ty) + (h[i + W] * (1 - tx) + h[i + W + 1] * tx) * ty;
+    return smoothHeight(this.heights, this.width, this.height, x, y);
   }
 
   draw(f: LiveFrame, layers: Layers): void {
-    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles || !this.soilHeaps) return;
+    if (!this.terrain || !this.water || !this.food || !this.twigs || !this.pebbles) return;
     this.nest3d.update(f.underground);
     const W = this.width, n = W * this.height;
 
-    // Terrain tint: pheromone trails and food scent.
-    const col = this.terrain.geometry.attributes.color as THREE.BufferAttribute;
-    const ca = col.array as Float32Array;
-    ca.set(this.baseColors);
-    if (layers.pheromone || layers.scent) {
-      for (let i = 0; i < n; i++) {
-        let a = 0;
-        const o = i * 3;
-        if (layers.scent && f.scent[i] > 0.01) {
-          a = Math.min(0.5, f.scent[i] * 0.4);
-          ca[o] += (0.9 - ca[o]) * a; ca[o + 1] += (0.55 - ca[o + 1]) * a; ca[o + 2] += (0.24 - ca[o + 2]) * a;
-        }
-        if (layers.pheromone && f.pheromone[i] > 0.01) {
-          a = Math.min(0.85, f.pheromone[i] / 6);
-          ca[o] += (0.2 - ca[o]) * a; ca[o + 1] += (0.72 - ca[o + 1]) * a; ca[o + 2] += (0.38 - ca[o + 2]) * a;
-        }
-      }
-    }
-    col.needsUpdate = true;
+    // Trails, scent and water depth go to the ground shader as a texture.
+    this.terrainObj?.updateOverlay(layers.pheromone ? f.pheromone : null, layers.scent ? f.scent : null, f.water);
 
     // Water surface.
     this.water.visible = layers.water;
-    if (layers.water) {
-      const wp = this.water.geometry.attributes.position as THREE.BufferAttribute;
-      const pa = wp.array as Float32Array;
-      const wa = this.water.geometry.attributes.color as THREE.BufferAttribute;
-      const ca = wa.array as Float32Array;
-      for (let i = 0; i < n; i++) {
-        const d = f.water[i];
-        pa[i * 3 + 1] = d > 0.004 ? this.heights[i] + d * HS + 0.03 : this.heights[i] - 0.25;
-        ca[i * 4 + 3] = d > 0.004 ? 1 : 0;
-      }
-      wp.needsUpdate = true;
-      wa.needsUpdate = true;
-      this.water.geometry.computeVertexNormals();
-    }
+    if (layers.water) this.waterObj?.update(f.water);
 
     // Food and building material.
-    let nf = 0, nt = 0, np = 0, ns = 0;
+    let nf = 0, nt = 0, np = 0;
     const t = this.tmp;
+    const soil = this.soilGrid;
+    soil.fill(0);
     for (let i = 0; i < n; i++) {
       const fc = f.food[i], mc = f.materialCount[i];
       if (!fc && !mc) continue;
@@ -494,11 +465,7 @@ export class World3D {
         this.food.setMatrixAt(nf++, t.matrix);
       }
       if (mc && f.materialType[i] === Material.Soil) {
-        t.position.set(x, g - 0.02, z);
-        t.rotation.set(0, hash01(i, 6) * Math.PI, 0);
-        t.scale.set(0.85 + mc * 0.04, 0.18 + mc * 0.16, 0.85 + mc * 0.04);
-        t.updateMatrix();
-        this.soilHeaps.setMatrixAt(ns++, t.matrix);
+        soil[i] = mc;
         continue;
       }
       for (let k = 0; k < mc; k++) {
@@ -516,10 +483,11 @@ export class World3D {
         }
       }
     }
-    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np], [this.soilHeaps, ns]] as const) {
+    for (const [m, c] of [[this.food, nf], [this.twigs, nt], [this.pebbles, np]] as const) {
       m.count = c;
       m.instanceMatrix.needsUpdate = true;
     }
+    this.mound.update(soil, W, this.height, (x, y) => this.heightAt(x, y), this.hole);
 
     // Ant targets for interpolation.
     const now = performance.now();
@@ -569,6 +537,11 @@ export class World3D {
     this.onCutawayChange?.(on);
     this.nest3d.setVisible(on);
     this.nest3d.update(this.frame?.underground ?? null);
+    // The spectator camera stays where it is flown to.
+    if (this.spectating) {
+      this.controls.maxPolarAngle = on ? Math.PI - 0.05 : 1.45;
+      return;
+    }
     if (on) {
       this.savedView = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
       const v = this.nest3d.viewpoint(this.camera);
@@ -607,13 +580,99 @@ export class World3D {
     }
   }
 
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.spectating) return;
+    e.preventDefault();
+    this.flySpeed = Math.max(0.5, Math.min(60, this.flySpeed * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+  };
+
+  private onKey = (e: KeyboardEvent): void => {
+    if (!this.spectating) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    const fly = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    if (!fly.includes(e.code)) return;
+    e.preventDefault();
+    if (e.type === 'keydown') this.keys.add(e.code);
+    else this.keys.delete(e.code);
+  };
+
+  private onBlur = (): void => this.keys.clear();
+
+  /**
+   * Spectator camera: fly anywhere, straight through soil, like a game's spectator / no-clip
+   * mode. The nest is shown (ground see-through); every tunnel surface faces into its tunnel, so
+   * from inside the soil the walls nearest the camera fall away and the tunnels around it show.
+   */
+  setSpectator(on: boolean): void {
+    if (on === this.spectating) return;
+    if (on) {
+      this.setCutaway(true);
+      const d = new THREE.Vector3();
+      this.camera.getWorldDirection(d);
+      this.yaw = Math.atan2(d.x, d.z);
+      this.pitch = Math.asin(Math.max(-1, Math.min(1, d.y)));
+      this.spectating = true;
+      this.controls.enabled = false;
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    } else {
+      this.spectating = false;
+      this.keys.clear();
+      this.nest3d.setLamp(null);
+      if (this.terrain) this.terrain.visible = true;
+      if (this.groundPlane) this.groundPlane.visible = true;
+      if (document.pointerLockElement === this.canvas) document.exitPointerLock();
+      // Orbit around the point the camera was looking at.
+      const d = new THREE.Vector3();
+      this.camera.getWorldDirection(d);
+      this.controls.target.copy(this.camera.position).addScaledVector(d, 6);
+      this.controls.enabled = true;
+      this.controls.update();
+    }
+    this.onSpectatorChange?.(on);
+  }
+
+  private fly(dt: number): void {
+    const k = this.keys;
+    const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
+    const right = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    const move = new THREE.Vector3();
+    if (k.has('KeyW') || k.has('ArrowUp')) move.add(dir);
+    if (k.has('KeyS') || k.has('ArrowDown')) move.sub(dir);
+    if (k.has('KeyD') || k.has('ArrowRight')) move.add(right);
+    if (k.has('KeyA') || k.has('ArrowLeft')) move.sub(right);
+    if (k.has('Space') || k.has('KeyE')) move.y += 1;
+    if (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('KeyQ')) move.y -= 1;
+    if (move.lengthSq() > 0) {
+      const fast = k.has('ControlLeft') || k.has('ControlRight') ? 3 : 1;
+      this.camera.position.addScaledVector(move.normalize(), this.flySpeed * fast * dt);
+    }
+    this.camera.lookAt(this.camera.position.clone().add(dir));
+  }
+
   private loop(): void {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - (this.lastLoop || now)) / 1000);
+    this.lastLoop = now;
     this.applyXray();
+    this.waterObj?.tick(dt);
     this.updateAnts();
-    this.updateFollow();
-    this.controls.update();
+    if (this.spectating) {
+      this.marker.visible = false;
+      this.fly(dt);
+      this.nest3d.setLamp(this.camera.position);
+      // Underground, the see-through surface would only be a haze over the tunnels.
+      const c = this.camera.position;
+      const inWorld = c.x >= 0 && c.z >= 0 && c.x < this.width && c.z < this.height;
+      const below = c.y < (inWorld ? this.heightAt(c.x, c.z) : 0) - 0.05;
+      if (this.terrain) this.terrain.visible = !below;
+      if (this.groundPlane) this.groundPlane.visible = !below;
+    } else {
+      this.updateFollow();
+      this.controls.update();
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -737,6 +796,11 @@ export class World3D {
 
   private onDown = (e: PointerEvent): void => {
     if (e.button !== 0) return;
+    if (this.spectating) {
+      // Click to look with the mouse (as in a game); Escape gives the pointer back.
+      if (document.pointerLockElement !== this.canvas) this.canvas.requestPointerLock?.()?.catch?.(() => {});
+      return;
+    }
     this.downAt = { x: e.clientX, y: e.clientY };
     if (this.interaction.mode === 'paint') {
       this.painting = true;
@@ -746,6 +810,14 @@ export class World3D {
   };
 
   private onMove = (e: PointerEvent): void => {
+    if (this.spectating) {
+      // Mouse look: with the pointer locked, or while dragging.
+      if (document.pointerLockElement === this.canvas || e.buttons & 1) {
+        this.yaw -= e.movementX * 0.0025;
+        this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - e.movementY * 0.0025));
+      }
+      return;
+    }
     if (this.interaction.mode !== 'paint') return;
     const p = this.pickGround(e.clientX, e.clientY);
     this.brush.visible = !!p;
@@ -829,6 +901,12 @@ export class World3D {
 
   dispose(): void {
     this.nest3d.dispose();
+    this.mound.dispose();
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('keyup', this.onKey);
+    window.removeEventListener('blur', this.onBlur);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    if (document.pointerLockElement === this.canvas) document.exitPointerLock();
     this.canvas.removeEventListener('pointerdown', this.onDown);
     this.canvas.removeEventListener('pointermove', this.onMove);
     this.canvas.removeEventListener('pointerup', this.onUp);

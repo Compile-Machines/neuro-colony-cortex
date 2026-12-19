@@ -1,4 +1,4 @@
-import type { AntBrain, ControllerKind, EngineInfo, LearningStats, UndergroundFrame, WorldConfig } from '../engine/engine';
+import type { AntBrain, AntMind, ControllerKind, EngineInfo, LearningStats, UndergroundFrame, WorldConfig } from '../engine/engine';
 
 /** Speed in simulated ticks per real second; 'max' runs as fast as the CPU allows. */
 export type SimSpeed = number | 'max';
@@ -27,6 +27,8 @@ export type ToSimWorker =
   | { type: 'removeFraction'; fraction: number }
   /** Learning during life (reinforcement learning). Stays set across new worlds. */
   | { type: 'learning'; on: boolean; rate: number }
+  /** Each ant's own memory, goals and decisions. Stays set across new worlds. */
+  | { type: 'minds'; on: boolean }
   | { type: 'getGenome'; requestId: number }
   /** Underground nest workers (0 = off). Stays set across new worlds; a new world digs a new nest. */
   | { type: 'underground'; workers: number }
@@ -49,6 +51,8 @@ export interface LiveFrame {
   underground: UndergroundFrame | null;
   /** The watched ant's own brain (see watchAnt), or null. */
   antBrain: AntBrain | null;
+  /** The watched ant's memory and decision, or null. */
+  antMind: AntMind | null;
   running: boolean;
   /** World size in cells. */
   width: number;

@@ -140,6 +140,7 @@ export function useSimulation(initial: RunRequest, initialSpeed: SimSpeed, autop
     edit: (tool: number, x: number, y: number, radius: number) => send({ type: 'edit', tool, x, y, radius }),
     removeFraction: (fraction: number) => send({ type: 'removeFraction', fraction }),
     setLearning: (on: boolean, rate: number) => send({ type: 'learning', on, rate }),
+    setMinds: (on: boolean) => send({ type: 'minds', on }),
     watchAnt: (ant: number | null) => send({ type: 'watchAnt', ant }),
     setUnderground: (workers: number) => {
       nestLogRef.current = [];

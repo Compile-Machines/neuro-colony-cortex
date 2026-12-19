@@ -79,6 +79,8 @@ pub struct Simulation {
     pub underground: Option<crate::underground::Underground>,
     /// The queen in the nest's founding chamber; lives while the underground nest is open.
     pub queen: Option<crate::queen::Queen>,
+    /// Each ant's own memory, goals and decisions (off by default; see mind.rs).
+    pub minds: Option<crate::mind::Minds>,
 }
 
 impl Simulation {
@@ -124,6 +126,7 @@ impl Simulation {
             stats: [0.0; STAT_FIELDS.len()],
             underground: None,
             queen: None,
+            minds: None,
         }
     }
 
@@ -147,12 +150,18 @@ impl Simulation {
         }
         // One decision pass for the whole colony, above and below ground, each ant with its own brain.
         ctrl.compute(&mut self.ants, &mut self.rng);
+        if let Some(m) = &mut self.minds {
+            m.decide(&self.world, &mut self.ants, self.colony.ant_signals);
+        }
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
         if let Some(u) = &mut self.underground {
             u.act(&mut self.ants);
             u.exchange(&self.world, &mut self.ants);
         }
         ctrl.learn(&self.ants);
+        if let Some(m) = &mut self.minds {
+            m.learn(&self.ants);
+        }
         self.queen_step();
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
         if !self.pheromones_enabled {
@@ -199,7 +208,8 @@ impl Simulation {
     fn queen_step(&mut self) {
         let (Some(q), Some(u)) = (&mut self.queen, &mut self.underground) else { return };
         let laid = q.stats.eggs_laid;
-        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count);
+        let below = (0..self.ants.count).filter(|&a| self.ants.underground[a] != 0 && self.ants.alive[a] != 0).count();
+        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count, u.capacity.saturating_sub(below));
         if q.stats.eggs_laid > laid {
             let p = q.brood.last().map_or([0.0; 3], |b| b.pos);
             u.events.push(crate::underground::Event {
