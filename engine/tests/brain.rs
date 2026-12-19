@@ -45,6 +45,7 @@ fn mirror(x: &[f32; N_INPUTS]) -> [f32; N_INPUTS] {
     m.swap(0, 2);
     m[4] = -x[4];
     m[13] = -x[13];
+    m.swap(20, 21);
     m
 }
 
@@ -53,14 +54,14 @@ fn brain_is_bilateral_no_built_in_turn() {
     for seed in 1..20 {
         let b = Brain::random(&mut Rng::new(seed));
         // Symmetric senses (same on both sides), no noise: walks straight, forever.
-        let sym = [0.3, 0.9, 0.3, 0.5, 0.0, 1.0, 0.4, 0.0, 0.2, 0.0, 0.1, 1.0, 0.6, 0.0, 0.8, 0.5, 1.0, 0.0];
+        let sym = [0.3, 0.9, 0.3, 0.5, 0.0, 1.0, 0.4, 0.0, 0.2, 0.0, 0.1, 1.0, 0.6, 0.0, 0.8, 0.5, 1.0, 0.0, 0.4, 0.5, 1.0, 1.0];
         let (mut h, mut o) = ([0.0; N_HIDDEN], [0.0; N_OUTPUTS]);
         for _ in 0..50 {
             b.forward(&sym, &mut h, &mut o);
             assert!(o[0].abs() < 1e-5, "seed {seed}: turn {} with symmetric senses", o[0]);
         }
         // Mirrored world -> mirrored turn, identical other actions.
-        let x = [0.9, 0.2, 0.1, 0.7, 0.8, -0.3, 0.5, 1.0, 0.4, 0.2, 0.0, 0.0, 0.3, -0.6, 0.4, 0.7, 0.0, 1.0];
+        let x = [0.9, 0.2, 0.1, 0.7, 0.8, -0.3, 0.5, 1.0, 0.4, 0.2, 0.0, 0.0, 0.3, -0.6, 0.4, 0.7, 0.0, 1.0, 0.2, 0.9, 1.0, 0.0];
         let (mut h1, mut o1, mut h2, mut o2) = ([0.0; N_HIDDEN], [0.0; N_OUTPUTS], [0.0; N_HIDDEN], [0.0; N_OUTPUTS]);
         for _ in 0..20 {
             b.forward(&x, &mut h1, &mut o1);

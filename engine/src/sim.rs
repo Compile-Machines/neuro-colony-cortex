@@ -82,6 +82,10 @@ pub struct Simulation {
     /// The queen and larvae live only on food that ants put down beside them (off: the simpler
     /// model for baselines, where eggs are paid from the store and larvae grow by themselves).
     pub care: bool,
+    /// Workers hunger, age and die (life.rs); on together with `care`.
+    pub life: Option<crate::life::Life>,
+    seed: u32,
+    patch_moves: u32,
 }
 
 impl Simulation {
@@ -128,6 +132,20 @@ impl Simulation {
             underground: None,
             queen: None,
             care: false,
+            life: None,
+            seed: setup.seed,
+            patch_moves: 0,
+        }
+    }
+
+    /// Switch on (or off) a colony that lives only by its own work: the queen and larvae eat what
+    /// ants bring them, and workers hunger, age and die.
+    pub fn set_care(&mut self, on: bool) {
+        self.care = on;
+        if on && self.life.is_none() {
+            self.life = Some(crate::life::Life::new(self.seed, &mut self.ants));
+        } else if !on {
+            self.life = None;
         }
     }
 
@@ -150,6 +168,9 @@ impl Simulation {
             u.settling = self.care;
             u.sense(&mut self.ants, self.queen.as_ref().filter(|_| self.care));
         }
+        if let Some(l) = &self.life {
+            l.sense(&mut self.ants);
+        }
         // One decision pass for the whole colony, above and below ground, each ant with its own brain.
         ctrl.compute(&mut self.ants, &mut self.rng);
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
@@ -157,8 +178,9 @@ impl Simulation {
             u.act(&mut self.ants, self.queen.as_mut().filter(|_| self.care));
             u.exchange(&self.world, &mut self.ants, &mut self.queen);
         }
+        self.life_step();
         ctrl.learn(&self.ants);
-        self.queen_step();
+        self.queen_step(ctrl);
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
         if !self.pheromones_enabled {
             self.world.pheromone.fill(0.0);
@@ -204,11 +226,13 @@ impl Simulation {
     }
 
     /// The queen lays and the brood grows; workers that hatch join the colony underground.
-    fn queen_step(&mut self) {
+    fn queen_step(&mut self, ctrl: &mut dyn Controller) {
         let (Some(q), Some(u)) = (&mut self.queen, &mut self.underground) else { return };
         let laid = q.stats.eggs_laid;
         let below = (0..self.ants.count).filter(|&a| self.ants.underground[a] != 0 && self.ants.alive[a] != 0).count();
-        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count, u.capacity.saturating_sub(below), self.care);
+        // Places left by dead workers are free for newborns.
+        let empty = if self.life.is_some() { crate::life::empty_places(&self.ants, self.tick) } else { 0 };
+        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count - empty, u.capacity.saturating_sub(below), self.care);
         self.metrics.workers_born = q.stats.workers_born as u32;
         self.metrics.meals_eaten = (q.stats.queen_meals + q.stats.larva_meals) as u32;
         if q.stats.eggs_laid > laid {
@@ -227,7 +251,20 @@ impl Simulation {
         for p in born {
             // On the surface it would stand at the nest; it starts underground in the chamber.
             let heading = libm::atan2f(p[2] - q.pos[2], p[0] - q.pos[0]);
-            let a = self.ants.push(hx, hy, heading);
+            let place = self.life.as_ref().and_then(|_| crate::life::empty_place(&self.ants, self.tick));
+            let a = match place {
+                Some(a) => {
+                    self.ants.replace(a, hx, hy, heading);
+                    a
+                }
+                None => self.ants.push(hx, hy, heading),
+            };
+            if let Some(l) = &mut self.life {
+                let birth = l.born(&mut self.ants, a);
+                if let (Some(_), Some(nc)) = (place, ctrl.as_neural()) {
+                    nc.reborn(a, birth);
+                }
+            }
             u.add_newborn(&mut self.ants, a, p, heading);
             self.colony.ensure(self.ants.count);
         }
@@ -235,6 +272,9 @@ impl Simulation {
 
     /// Food grows back around its patches, never past a patch's starting amount.
     fn regrow_food(&mut self) {
+        if self.world.food_moves && self.tick % 50 == 0 {
+            self.move_empty_patches();
+        }
         let w = &mut self.world;
         if w.food_regrow <= 0.0 || w.food_patches.is_empty() {
             return;
@@ -260,6 +300,23 @@ impl Simulation {
                 if w.wall[c] == 0 && w.nest[c] == 0 && w.water[c] <= crate::constants::WADE_DEPTH && w.food[c] < crate::constants::MAX_FOOD_PER_CELL {
                     w.food[c] += 1;
                 }
+            }
+        }
+    }
+
+    /// A patch eaten bare is gone for good; another appears somewhere else.
+    fn move_empty_patches(&mut self) {
+        let w = &mut self.world;
+        for i in 0..w.food_patches.len() {
+            let p = w.food_patches[i];
+            let r = (p.spread * 4.0).ceil() as i32;
+            let (cx, cy) = (p.x as i32, p.y as i32);
+            let left = ((cy - r).max(0)..=(cy + r).min(w.height as i32 - 1))
+                .any(|y| ((cx - r).max(0)..=(cx + r).min(w.width as i32 - 1)).any(|x| w.food[y as usize * w.width + x as usize] != 0));
+            if !left {
+                self.patch_moves += 1;
+                let mut rng = Rng::new(derive_seed(self.seed, &[80, self.patch_moves]));
+                crate::worldgen::place_patch(w, &mut rng, i);
             }
         }
     }
@@ -324,7 +381,7 @@ impl Simulation {
         };
         let w = &self.world;
         let a = &self.ants;
-        for f in [&w.water, &w.pheromone, &w.scent, &a.x, &a.y, &a.heading, &a.outputs, &a.hidden] {
+        for f in [&w.water, &w.pheromone, &w.scent, &a.x, &a.y, &a.heading, &a.outputs, &a.hidden, &a.energy] {
             for v in f.iter() {
                 eat(&v.to_bits().to_le_bytes());
             }

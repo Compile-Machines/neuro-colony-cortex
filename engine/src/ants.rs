@@ -8,7 +8,7 @@ use crate::rng::Rng;
 use crate::world::World;
 
 /// What each ant senses, normalised to roughly -1..1.
-pub const INPUT_NAMES: [&str; 18] = [
+pub const INPUT_NAMES: [&str; 22] = [
     "pheromone left",
     "pheromone center",
     "pheromone right",
@@ -28,13 +28,22 @@ pub const INPUT_NAMES: [&str; 18] = [
     "hunger smell (strength)",
     "food within reach",
     "food in jaws (nest)",
+    // Its own body (0 while ants neither hunger nor age; see life.rs).
+    "own hunger",
+    "own age",
+    // Antennae touching a wall, deep water or soil to either side.
+    "obstacle left",
+    "obstacle right",
 ];
-/// Inputs that existed before the nest senses were added (older saved brains have only these).
-pub const N_OLD_INPUTS: usize = 13;
+pub const OWN_HUNGER: usize = 18;
+pub const OWN_AGE: usize = 19;
+pub const OBSTACLE: usize = 20;
+/// Angle of the antennae that feel for obstacles.
+pub const FEELER_ANGLE: f32 = 0.9;
 pub const N_INPUTS: usize = INPUT_NAMES.len();
 
 /// What each ant decides. Turn is -1..1, the rest 0..1; actions fire above 0.5.
-pub const OUTPUT_NAMES: [&str; 6] = ["turn", "speed", "release pheromone", "pick up", "drop", "push"];
+pub const OUTPUT_NAMES: [&str; 7] = ["turn", "speed", "release pheromone", "pick up", "drop", "push", "eat"];
 pub const N_OUTPUTS: usize = OUTPUT_NAMES.len();
 pub mod out {
     pub const TURN: usize = 0;
@@ -43,6 +52,8 @@ pub mod out {
     pub const PICK_UP: usize = 3;
     pub const DROP: usize = 4;
     pub const PUSH: usize = 5;
+    /// Eat the food in its jaws (only a hungry ant can).
+    pub const EAT: usize = 6;
 }
 
 #[derive(Clone)]
@@ -67,6 +78,13 @@ pub struct Ants {
     /// 1 while the ant is down in the nest. Its body is then in `Underground` and surface
     /// sensing, acting and contacts skip it; its brain and memory are the same.
     pub underground: Vec<u8>,
+    /// 1 = full, 0 = starved. Changes only while ants live and die (life.rs).
+    pub energy: Vec<f32>,
+    /// Ticks lived, and the age at which this ant dies.
+    pub age: Vec<u32>,
+    pub lifespan: Vec<u32>,
+    /// Tick it died (its place is taken by a newborn some time later).
+    pub died: Vec<u64>,
 }
 
 /// Things an ant can run into or do in one tick. Lessons attach rewards to these.
@@ -82,14 +100,16 @@ pub mod event {
     pub const FOOD_DROPPED: u16 = 128;
     /// Food it put down was eaten on the spot by a hungry nestmate (queen or larva).
     pub const FED_NESTMATE: u16 = 256;
-    pub const COUNT: usize = 9;
+    /// Ate, and was hungry.
+    pub const ATE: u16 = 512;
+    pub const COUNT: usize = 10;
     pub const NAMES: [&str; COUNT] = [
-        "foodPicked", "foodDelivered", "materialPicked", "materialDropped", "materialPushed", "blocked", "inWater", "foodDropped", "fedNestmate",
+        "foodPicked", "foodDelivered", "materialPicked", "materialDropped", "materialPushed", "blocked", "inWater", "foodDropped", "fedNestmate", "ate",
     ];
 }
 
 /// Hidden neurons per ant brain.
-pub const N_HIDDEN: usize = 12;
+pub const N_HIDDEN: usize = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Metrics {
@@ -106,6 +126,7 @@ pub struct Metrics {
     /// Meals the queen and larvae ate, and workers raised, with the nest open.
     pub meals_eaten: u32,
     pub workers_born: u32,
+    pub workers_starved: u32,
     pub water_sourced: f64,
     pub water_drained: f64,
     pub water_evaporated: f64,
@@ -127,6 +148,10 @@ impl Ants {
             colony_signal: vec![0.0; count],
             events: vec![0; count],
             underground: vec![0; count],
+            energy: vec![1.0; count],
+            age: vec![0; count],
+            lifespan: vec![u32::MAX; count],
+            died: vec![0; count],
         }
     }
 
@@ -147,7 +172,22 @@ impl Ants {
         self.colony_signal.push(0.0);
         self.events.push(0);
         self.underground.push(0);
+        self.energy.push(1.0);
+        self.age.push(0);
+        self.lifespan.push(u32::MAX);
+        self.died.push(0);
         a
+    }
+
+    /// A newborn takes the place of dead ant `a`.
+    pub fn replace(&mut self, a: usize, x: f32, y: f32, heading: f32) {
+        (self.x[a], self.y[a], self.heading[a]) = (x, y, heading);
+        (self.carrying[a], self.job[a], self.alive[a], self.events[a], self.underground[a]) = (0, 0, 1, 0, 0);
+        (self.energy[a], self.age[a], self.lifespan[a], self.died[a]) = (1.0, 0, u32::MAX, 0);
+        self.colony_signal[a] = 0.0;
+        self.inputs[a * N_INPUTS..(a + 1) * N_INPUTS].fill(0.0);
+        self.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS].fill(0.0);
+        self.hidden[a * N_HIDDEN..(a + 1) * N_HIDDEN].fill(0.0);
     }
 
     /// Alive and above ground.
@@ -261,7 +301,11 @@ pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
         };
 
         inp[12] = ants.colony_signal[a];
-        inp[N_OLD_INPUTS..].fill(0.0);
+        inp[13..].fill(0.0);
+        for (s, side) in [-FEELER_ANGLE, FEELER_ANGLE].into_iter().enumerate() {
+            let free = w.cell_at(x + libm::cosf(h + side) * 1.5, y + libm::sinf(h + side) * 1.5).is_some_and(|c| w.wall[c] == 0 && w.water[c] <= WADE_DEPTH);
+            inp[OBSTACLE + s] = if free { 0.0 } else { 1.0 };
+        }
     }
 }
 

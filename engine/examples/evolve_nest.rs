@@ -5,6 +5,7 @@
 use cortex_engine::brain::Brain;
 use cortex_engine::evolve::{EvalResult, EvolveConfig, Evolution, evaluate, validation_seed};
 use cortex_engine::rng::{Rng, derive_seed};
+use cortex_engine::worldgen::WorldConfig;
 use cortex_engine::supervised::{PretrainConfig, Pretrainer};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -48,17 +49,24 @@ fn main() {
             p.brain.genome().to_vec()
         }
     };
-    let cfg = EvolveConfig { seed: n(6), population: n(2) as usize, worlds_per_eval: n(3), ticks: n(4), ant_count: n(5) as usize, nest_room: 40, elite: 4, ..EvolveConfig::default() };
+    let cfg = EvolveConfig { seed: n(6), population: n(2) as usize, worlds_per_eval: n(3), ticks: n(4), ant_count: n(5) as usize, nest_room: 40, elite: 4, worlds: vec![WorldConfig::foraging(), WorldConfig::walled(), WorldConfig::river(), WorldConfig::scarce()], ..EvolveConfig::default() };
     let mut evo = Evolution::new(cfg.clone(), Some(base));
     let mut best = f64::NEG_INFINITY;
+    let mut first: Vec<f64> = Vec::new();
     let start = std::time::Instant::now();
     for g in 0..=n(1) {
         if g % 10 == 0 {
             // population[0] is the last generation's best (elitism); judge it on fixed unseen worlds.
-            let r = parallel(CHECK_WORLDS as usize, |k| evaluate(&cfg, &evo.population[0], validation_seed(cfg.seed, k as u32)));
+            let r = parallel(CHECK_WORLDS as usize, |k| evaluate(&cfg, &evo.population[0], cfg.world_seed(validation_seed(cfg.seed, k as u32), k as u32)));
             let m = |f: fn(&EvalResult) -> f64| r.iter().map(f).sum::<f64>() / f64::from(CHECK_WORLDS);
-            let score = m(|r| r.fitness);
-            println!("gen {g}: unseen worlds score {score:.1}, born {:.1}, meals {:.1}, food {:.0}, {:.0} s", m(|r| r.workers_born.into()), m(|r| r.meals_eaten.into()), m(|r| r.food_delivered.into()), start.elapsed().as_secs_f32());
+            // Each kind of world counts equally, against what the starting brain managed there.
+            let kinds = cfg.worlds.len();
+            let by: Vec<f64> = (0..kinds).map(|w| r.iter().skip(w).step_by(kinds).map(|r| r.fitness).sum::<f64>() / (r.len() / kinds) as f64).collect();
+            if g == 0 {
+                first = by.iter().map(|v| v.abs().max(100.0)).collect();
+            }
+            let score = by.iter().zip(&first).map(|(v, f)| v / f).sum::<f64>() / kinds as f64;
+            println!("gen {g}: unseen worlds score {score:.2} (per kind {:.0?}), born {:.1}, starved {:.1}, food {:.0}, step {:.3}, {:.0} s", by, m(|r| r.workers_born.into()), m(|r| r.workers_starved.into()), m(|r| r.food_delivered.into()), evo.mutation, start.elapsed().as_secs_f32());
             if score > best {
                 best = score;
                 std::fs::write(&args[0], serde_json::to_string(&evo.population[0]).unwrap()).expect("write");

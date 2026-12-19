@@ -25,7 +25,7 @@
 //! jaws. What they do with those senses is up to each ant's network: nothing steers them. Loose
 //! pellets fall to the tunnel floor. Simplifications: soil does not cave in, one entrance.
 
-use crate::ants::{Ants, N_INPUTS, N_OUTPUTS, event, out};
+use crate::ants::{Ants, FEELER_ANGLE, N_INPUTS, N_OUTPUTS, OBSTACLE, event, out};
 use crate::constants::{ANT_MAX_SPEED, ANT_MAX_TURN, carry, job, material};
 use crate::queen::Queen;
 use crate::rng::Rng;
@@ -90,6 +90,9 @@ pub mod log {
     pub const FED_LARVA: u8 = 9;
     pub const TOOK_FOOD: u8 = 10;
     pub const LEFT_FOOD: u8 = 11;
+    /// A worker died of hunger, or of old age.
+    pub const STARVED: u8 = 12;
+    pub const DIED_OLD: u8 = 13;
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -343,6 +346,8 @@ impl Underground {
         self.hold.resize(n, 0);
         self.lock.resize(n, 0);
         ants.underground[a] = 1;
+        self.hold[a] = 0;
+        self.lock[a] = 0;
         self.set_body(a, p, [libm::cosf(heading), 0.0, libm::sinf(heading)], [0.0, -1.0, 0.0]);
         self.activity[a] = activity::RESTING;
         self.events.push(Event { tick: self.tick, ant: a as u32, kind: log::HATCHED, x: p[0] as u16, y: p[1] as u16, z: p[2] as u16 });
@@ -636,11 +641,20 @@ impl Underground {
             inp[10] = if seen > 0 { (loose as f32 / seen as f32).min(1.0) } else { 0.0 };
             inp[11] = if self.passable(add(p, h, 1.0)) { 0.0 } else { 1.0 };
             inp[12] = ants.colony_signal[a];
+            for (s, side) in [-FEELER_ANGLE, FEELER_ANGLE].into_iter().enumerate() {
+                inp[OBSTACLE + s] = if self.passable(add(p, rotate(h, up, side), 1.0)) { 0.0 } else { 1.0 };
+            }
             ants.inputs[a * N_INPUTS..(a + 1) * N_INPUTS].copy_from_slice(&inp);
         }
         for &(_, c) in &here {
             self.occ[c] = 0;
         }
+    }
+
+    /// Log something about ant `a` where it is (at the entrance if it is above ground).
+    pub(crate) fn log_ant(&mut self, a: usize, kind: u8, below: bool) {
+        let p = if below { self.body(a).0 } else { self.exit() };
+        self.log(a, kind, Self::cell(p).unwrap_or(0));
     }
 
     fn log(&mut self, ant: usize, kind: u8, c: usize) {

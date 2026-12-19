@@ -34,6 +34,8 @@ pub struct Rewards {
     pub food_dropped: f32,
     /// A hungry queen or larva ate food this ant put down.
     pub fed_nestmate: f32,
+    /// Ate while hungry.
+    pub ate: f32,
 }
 
 impl Default for Rewards {
@@ -57,6 +59,7 @@ impl Rewards {
             // (without this, learning finds that loophole and farms it).
             food_dropped: -1.0,
             fed_nestmate: 5.0,
+            ate: 1.0,
         }
     }
 
@@ -72,6 +75,7 @@ impl Rewards {
             self.in_water,
             self.food_dropped,
             self.fed_nestmate,
+            self.ate,
         ]
     }
 
@@ -185,6 +189,18 @@ impl OnlineLearner {
             ticks: 0,
             contacts: 0,
             stats: RlStats::default(),
+        }
+    }
+
+    /// Ant `a` is now a newborn with brain `b`: forget everything about the ant before it.
+    pub fn reborn(&mut self, a: usize, b: &Brain) {
+        let genes = a * LEARNABLE..(a + 1) * LEARNABLE;
+        if a < self.baseline.len() {
+            self.elig[genes.clone()].fill(0.0);
+            (self.baseline[a], self.ant_reward[a], self.ant_total[a], self.success[a]) = (0.0, 0.0, 0.0, 0.0);
+        }
+        if genes.end <= self.start.len() {
+            self.start[genes].copy_from_slice(&b.genome()[..LEARNABLE]);
         }
     }
 

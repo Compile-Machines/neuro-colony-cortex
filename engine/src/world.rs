@@ -43,6 +43,11 @@ pub struct World {
     /// Where food grows back, and how fast (units per tick, fractional).
     pub food_patches: Vec<FoodPatch>,
     pub food_regrow: f32,
+    /// Patches eaten bare turn up somewhere else; new ones keep this far from the nest, and to
+    /// the right of `food_from_x` (past a barrier).
+    pub food_moves: bool,
+    pub food_min_distance: f32,
+    pub food_from_x: f32,
     pub food_regrow_acc: f32,
     // Scratch buffers reused every tick.
     pub scratch_water: Vec<f32>,
@@ -82,6 +87,9 @@ impl World {
             static_version: 0,
             food_patches: Vec::new(),
             food_regrow: 0.0,
+            food_moves: false,
+            food_min_distance: 0.0,
+            food_from_x: 0.0,
             food_regrow_acc: 0.0,
             scratch_water: vec![0.0; size],
             scratch_flux: vec![0.0; size * 4],

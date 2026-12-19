@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use crate::brain::{Brain, GENOME_LEN, OLD_GENOME_LEN, upgrade};
+use crate::brain::{Brain, known_length, upgrade};
 use crate::evolve::{EvalResult, EvolveConfig, Evolution, Snapshot, evaluate, validation_seed};
 use crate::ffi::set_out;
 use crate::learning::{OnlineLearner, RlParams};
@@ -22,18 +22,18 @@ unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
 }
 
 unsafe fn genome_at(ptr: *const f32, len: usize) -> Option<Vec<f32>> {
-    ((len == GENOME_LEN || len == OLD_GENOME_LEN) && !ptr.is_null()).then(|| upgrade(unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec()))
+    (known_length(len) && !ptr.is_null()).then(|| upgrade(unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec()))
 }
 
 // ---------- live learning in the sandbox ----------
 
-/// Whether the queen and larvae live only on food that ants bring them (see `Simulation::care`).
+/// Whether the colony lives only by its own work (see `Simulation::set_care`).
 ///
 /// # Safety
 /// `h` must be a live simulation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_set_care(h: *mut Simulation, on: u32) {
-    unsafe { &mut *h }.care = on != 0;
+    unsafe { &mut *h }.set_care(on != 0);
 }
 
 /// Turn learning during life on or off. On: rewards from JSON (empty = foraging), learning
@@ -418,6 +418,9 @@ pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
         "version": u.version,
         "capacity": u.capacity,
         "colony": s.ants.count,
+        "living": s.ants.alive.iter().filter(|&&v| v != 0).count(),
+        "life": s.life.as_ref().map(|l| l.stats),
+        "hungryWorkers": if s.life.is_some() { (0..s.ants.count).filter(|&a| s.ants.alive[a] != 0 && s.ants.energy[a] < 0.25).count() } else { 0 },
         "stats": u.stats,
         "soil": { "loose": loose, "held": held, "surface": surface },
         "activity": u.activity_counts(&s.ants),

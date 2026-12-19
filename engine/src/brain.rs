@@ -1,6 +1,6 @@
 //! The ant brain: a small recurrent neural network, written from scratch.
 //!
-//!   18 inputs -> 12 hidden neurons with short-term memory -> 6 outputs
+//!   22 inputs -> 20 hidden neurons with short-term memory -> 7 outputs
 //!
 //! Each hidden neuron keeps part of its previous value (a leaky memory):
 //!   h = (1 - tau) * h_prev + tau * tanh(W_in . x + W_rec . h_prev + b)
@@ -10,14 +10,14 @@
 //! The genome also holds four colony-neuron parameters (see colony.rs), so
 //! evolution can tune how ants signal each other.
 //!
-//! Bilateral, like an insect brain: hidden neurons 0..6 are the left half and
-//! 6..12 the right half, wired as mirror images. The genome stores only the
+//! Bilateral, like an insect brain: hidden neurons 0..10 are the left half and
+//! 10..20 the right half, wired as mirror images. The genome stores only the
 //! left half; the right half is its reflection (left senses <-> right senses).
 //! Turning is driven by left minus right, so a brain that senses the same on
 //! both sides walks straight on average: there is no built-in turn bias, and
 //! steering has to come from what the ant senses (or from neural noise).
 
-use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OLD_INPUTS, N_OUTPUTS};
+use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS};
 use std::sync::OnceLock;
 
 use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
@@ -37,6 +37,12 @@ const G_TAU: usize = G_B_H + HALF;
 const G_W_OUT: usize = G_TAU + HALF;
 /// Output biases for every output except turn (a turn bias would break the symmetry).
 const G_B_OUT: usize = G_W_OUT + N_OUTPUTS * HALF;
+/// Where parts of the genome start, for tools that look inside one.
+pub mod gene {
+    pub const W_REC: usize = super::G_W_REC;
+    pub const W_OUT: usize = super::G_W_OUT;
+    pub const B_OUT: usize = super::G_B_OUT;
+}
 /// Offset of the 4 colony-neuron parameters.
 pub const COLONY: usize = G_B_OUT + N_OUTPUTS - 1;
 pub const GENOME_LEN: usize = COLONY + 4;
@@ -56,6 +62,7 @@ const MIRROR_IN: [(usize, f32); N_INPUTS] = [
     (2, 1.0), (1, 1.0), (0, 1.0), (3, 1.0), (4, -1.0), (5, 1.0), (6, 1.0),
     (7, 1.0), (8, 1.0), (9, 1.0), (10, 1.0), (11, 1.0), (12, 1.0),
     (13, -1.0), (14, 1.0), (15, 1.0), (16, 1.0), (17, 1.0),
+    (18, 1.0), (19, 1.0), (21, 1.0), (20, 1.0),
 ];
 
 #[inline]
@@ -119,22 +126,49 @@ pub fn fold(expanded_grad: &[f32], genome_grad: &mut [f32]) {
     }
 }
 
-/// Genes of a brain saved before the nest senses existed.
-pub const OLD_GENOME_LEN: usize = GENOME_LEN - HALF * (N_INPUTS - N_OLD_INPUTS);
+/// Sizes (inputs, hidden neurons per side, outputs) of brains saved by earlier versions.
+const OLD_SIZES: [(usize, usize, usize); 2] = [(13, 6, 6), (18, 6, 6)];
 
-/// Brings an older brain up to date: the same weights, not yet connected to the nest senses.
+const fn genome_len(n_in: usize, half: usize, n_out: usize) -> usize {
+    half * (n_in + 2 * half + 2 + n_out) + n_out - 1 + 4
+}
+
+/// Whether `n` genes are a brain this engine can use (today's size or an earlier one).
+pub fn known_length(n: usize) -> bool {
+    n == GENOME_LEN || OLD_SIZES.iter().any(|&(i, h, o)| n == genome_len(i, h, o))
+}
+
+/// Brings an older brain up to today's size without changing what it does. New senses start
+/// unconnected. New neurons listen (small weights, always the same ones) but drive nothing yet:
+/// learning and evolution decide what becomes of them.
 pub fn upgrade(g: Vec<f32>) -> Vec<f32> {
-    if g.len() != OLD_GENOME_LEN {
-        return g;
+    let Some(&(ni, half, no)) = OLD_SIZES.iter().find(|&&(i, h, o)| g.len() == genome_len(i, h, o)) else { return g };
+    let mut n = vec![0.0f32; GENOME_LEN];
+    let mut rng = Rng::new(7);
+    for v in &mut n[HALF_START * N_INPUTS..G_W_REC] {
+        *v = rng.normal() as f32 / (N_INPUTS as f32).sqrt();
     }
-    let mut n = Vec::with_capacity(GENOME_LEN);
-    for j in 0..HALF {
-        n.extend_from_slice(&g[j * N_OLD_INPUTS..(j + 1) * N_OLD_INPUTS]);
-        n.extend([0.0; N_INPUTS - N_OLD_INPUTS]);
+    let (rec, bh) = (half * ni, half * ni + half * 2 * half);
+    let (tau, w_out) = (bh + half, bh + 2 * half);
+    let b_out = w_out + no * half;
+    for j in 0..half {
+        n[G_W_IN + j * N_INPUTS..][..ni].copy_from_slice(&g[j * ni..(j + 1) * ni]);
+        for k in 0..2 * half {
+            let to = if k < half { k } else { k - half + HALF };
+            n[G_W_REC + j * N_HIDDEN + to] = g[rec + j * 2 * half + k];
+        }
+        n[G_B_H + j] = g[bh + j];
+        n[G_TAU + j] = g[tau + j];
+        for o in 0..no {
+            n[G_W_OUT + o * HALF + j] = g[w_out + o * half + j];
+        }
     }
-    n.extend_from_slice(&g[HALF * N_OLD_INPUTS..]);
+    n[G_B_OUT..G_B_OUT + no - 1].copy_from_slice(&g[b_out..b_out + no - 1]);
+    n[COLONY..].copy_from_slice(&g[b_out + no - 1..]);
     n
 }
+/// First of the neurons (per side) that older brains did not have.
+const HALF_START: usize = 6;
 
 /// Genes that learning may change (everything except the colony-neuron settings).
 pub const LEARNABLE: usize = COLONY;
@@ -276,6 +310,9 @@ pub fn noise(rng: &mut Rng, sd: f32) -> f32 {
 /// (standard deviation added to every learnable gene). Real ants are never identical.
 pub const INDIVIDUALITY: f32 = 0.03;
 
+/// Ant indices stay below this, so later births never repeat a founder's differences.
+const MAX_INDEX: usize = 1_000_000;
+
 /// Every ant has its own brain: its own copy of the weights, born from the founding brain with
 /// small individual differences, and (with learning on) changed only by its own experience.
 pub struct NeuralController {
@@ -319,6 +356,17 @@ impl NeuralController {
         }
         if let Some(l) = &mut self.learner {
             l.ensure(n);
+        }
+    }
+
+    /// A newborn took the place of dead ant `a`: give it a brain of its own. `birth` makes each
+    /// newborn different.
+    pub fn reborn(&mut self, a: usize, birth: u32) {
+        if a < self.ant_brains.len() {
+            self.ant_brains[a] = individual(&self.brain, MAX_INDEX + birth as usize);
+            if let Some(l) = &mut self.learner {
+                l.reborn(a, &self.ant_brains[a]);
+            }
         }
     }
 

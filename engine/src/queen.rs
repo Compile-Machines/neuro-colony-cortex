@@ -17,8 +17,9 @@
 
 use crate::sim::MAX_ANTS;
 
-/// Ticks between eggs at most (15 simulated seconds).
-pub const LAY_EVERY: u64 = 150;
+/// Ticks between eggs at most (10 simulated seconds). With workers living 30 to 50 minutes, the
+/// most workers she can keep up is about 240.
+pub const LAY_EVERY: u64 = 100;
 /// Food from the store per egg.
 pub const EGG_COST: u64 = 2;
 /// Eggs she can lay from her own reserves before the colony must feed her.
