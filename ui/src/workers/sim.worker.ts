@@ -32,7 +32,7 @@ let lastStatsTick: number | null = null;
 let staticVersion = 0;
 let controllerName = '';
 let learningOn = false;
-let learningRate = 0.002;
+let learningRate = 0.001;
 let nestWorkers = 40;
 let nestSeed = 0;
 

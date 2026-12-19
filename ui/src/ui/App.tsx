@@ -80,7 +80,7 @@ export function App() {
   /** A trained brain loaded into the sandbox (null = the untrained one for this seed). */
   const [loaded, setLoaded] = useState<BrainRecord | null>(null);
   const [learnOn, setLearnOn] = useState(false);
-  const [learnRate, setLearnRate] = useState(0.002);
+  const [learnRate, setLearnRate] = useState(0.001);
   const [signals, setSignalsState] = useState({ pheromones: true, antSignals: true, colonySignal: true });
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
   const [view, setView] = useState<'3d' | 'map' | 'nest'>(params.get('view') === 'map' ? 'map' : params.get('view') === 'nest' ? 'nest' : '3d');

@@ -98,13 +98,23 @@ pub struct RlParams {
     /// Pull back toward the weights learning started from, per tick (L2-SP). Stops random
     /// drift from wearing away what the ants already know (catastrophic forgetting).
     pub anchor: f32,
+    /// Social learning: when two ants touch, the less successful one moves this fraction of the
+    /// way toward the other's weights. Each ant keeps its own brain; experience spreads by contact.
+    pub social: f32,
+    /// Ticks between social-learning contacts checks.
+    pub social_every: u32,
 }
 
 impl Default for RlParams {
     fn default() -> Self {
-        Self { rate: 0.002, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01, anchor: 0.0005 }
+        Self { rate: 0.001, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01, anchor: 0.002, social: 0.05, social_every: 10 }
     }
 }
+
+/// How fast each ant's longer-term success (what neighbours judge it by) follows its rewards.
+const SUCCESS_RATE: f32 = 0.002;
+/// Ants closer than this (cells) are touching.
+const CONTACT: f32 = 1.5;
 
 /// Live learning numbers for the UI.
 #[derive(Clone, Copy, Debug, Default)]
@@ -133,6 +143,11 @@ pub struct OnlineLearner {
     start: Vec<f32>,
     /// Reward each ant has earned since learning started.
     pub ant_total: Vec<f64>,
+    /// Each ant's recent success (slow average of its reward).
+    success: Vec<f32>,
+    ticks: u32,
+    /// Social-learning contacts so far.
+    pub contacts: u64,
     pub stats: RlStats,
 }
 
@@ -149,6 +164,9 @@ impl OnlineLearner {
             grad: vec![0.0; LEARNABLE],
             start: Vec::new(),
             ant_total: vec![0.0; ant_count],
+            success: vec![0.0; ant_count],
+            ticks: 0,
+            contacts: 0,
             stats: RlStats::default(),
         }
     }
@@ -193,6 +211,45 @@ impl OnlineLearner {
         fold(s, e);
     }
 
+    /// Each touching pair: the less successful ant copies part of the more successful one's
+    /// weights (and of what it anchors to). Every ant imitates at most its best neighbour.
+    fn learn_from_neighbours(&mut self, ants: &Ants, brains: &mut [Brain], n: usize) {
+        let mix = self.params.social;
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for a in 0..n {
+            if ants.alive[a] == 0 {
+                continue;
+            }
+            let mut best: Option<usize> = None;
+            for b in 0..n {
+                if b == a || ants.alive[b] == 0 || self.success[b] <= self.success[a] {
+                    continue;
+                }
+                let (dx, dy) = (ants.x[b] - ants.x[a], ants.y[b] - ants.y[a]);
+                if dx * dx + dy * dy < CONTACT * CONTACT && best.is_none_or(|k| self.success[b] > self.success[k]) {
+                    best = Some(b);
+                }
+            }
+            if let Some(b) = best {
+                pairs.push((a, b));
+            }
+        }
+        // Read every teacher's weights before anyone changes (order does not matter).
+        let teach: Vec<Vec<f32>> = pairs.iter().map(|&(_, b)| brains[b].genome()[..LEARNABLE].to_vec()).collect();
+        let anchors: Vec<Vec<f32>> = pairs.iter().map(|&(_, b)| self.start[b * LEARNABLE..(b + 1) * LEARNABLE].to_vec()).collect();
+        for (k, &(a, _)) in pairs.iter().enumerate() {
+            brains[a].update_genome(|genes| {
+                for (w, t) in genes[..LEARNABLE].iter_mut().zip(&teach[k]) {
+                    *w += mix * (t - *w);
+                }
+            });
+            for (s, t) in self.start[a * LEARNABLE..(a + 1) * LEARNABLE].iter_mut().zip(&anchors[k]) {
+                *s += mix * (t - *s);
+            }
+        }
+        self.contacts += pairs.len() as u64;
+    }
+
     /// The ant with the most reward earned since learning started.
     pub fn best_ant(&self) -> usize {
         let mut best = 0;
@@ -224,6 +281,7 @@ impl OnlineLearner {
             let r = Rewards::score(&self.weights, ants.events[a]);
             self.ant_reward[a] = r;
             self.ant_total[a] += f64::from(r);
+            self.success[a] += SUCCESS_RATE * (r - self.success[a]);
             tick_reward += r;
             let adv = r - self.baseline[a];
             self.baseline[a] += beta * (r - self.baseline[a]);
@@ -255,6 +313,10 @@ impl OnlineLearner {
                 moved += f64::from(norm);
                 last = norm;
             }
+        }
+        self.ticks += 1;
+        if self.params.social > 0.0 && self.params.social_every > 0 && self.ticks % self.params.social_every == 0 {
+            self.learn_from_neighbours(ants, brains, n);
         }
         self.stats.tick_reward = tick_reward;
         self.stats.total_reward += f64::from(tick_reward);

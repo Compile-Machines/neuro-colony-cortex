@@ -8,9 +8,9 @@ import type { BrainRecord, useTraining } from './useTraining';
 type Training = ReturnType<typeof useTraining>;
 
 const RATES = [
-  { value: '0.001', label: 'Slow' },
-  { value: '0.002', label: 'Normal' },
-  { value: '0.005', label: 'Fast' },
+  { value: '0.0003', label: 'Slow' },
+  { value: '0.001', label: 'Normal' },
+  { value: '0.003', label: 'Fast' },
 ];
 
 /** Reward numbers of the foraging lesson (engine/src/learning.rs Rewards::foraging). */
