@@ -105,6 +105,8 @@ export function App() {
   const [view, setView] = useState<'3d' | 'map' | 'nest'>(params.get('view') === 'map' ? 'map' : params.get('view') === 'nest' ? 'nest' : '3d');
   const [nestWorkers, setNestWorkersState] = useState(40);
   const [cutaway, setCutaway] = useState(false);
+  /** Spectator camera in 3D: fly anywhere, through soil. */
+  const [spectate, setSpectate] = useState(params.get('spectate') === '1');
   /** With an ant selected: show its own network, or the whole colony. */
   const [brainTab, setBrainTab] = useState<'ant' | 'colony'>('ant');
   const [speedIdx, setSpeedIdx] = useState(urlSpeed >= 0 && urlSpeed < SPEEDS.length ? urlSpeed : 0);
@@ -148,7 +150,13 @@ export function App() {
   const training = useTraining();
   // Escape stops following; deselecting (or clicking empty ground) stops it too.
   useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && setFollow('off');
+    // While the mouse is captured for looking, the browser takes Escape to release it; the next
+    // Escape leaves the spectator camera.
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setFollow('off');
+      if (!document.pointerLockElement) setSpectate(false);
+    };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);
@@ -399,7 +407,7 @@ export function App() {
               })()}
             </>
           ) : view === '3d' ? (
-            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={follow} cutaway={cutaway} onCutaway={setCutaway} />
+            <World3DView attach={sim.attach} interaction={interaction} events={worldEvents} selected={selected} follow={spectate ? 'off' : follow} cutaway={cutaway} onCutaway={setCutaway} spectate={spectate} onSpectate={setSpectate} />
           ) : (
             <WorldMapView attach={sim.attach} onResize={sim.redraw} interaction={interaction} events={worldEvents} selected={selected} follow={follow} />
           )}
@@ -410,6 +418,11 @@ export function App() {
             {view === '3d' && (
               <button aria-pressed={cutaway} onClick={() => setCutaway(!cutaway)} className={`${btn} ${cutaway ? 'border-accent text-accent' : ''}`}>
                 {cutaway ? 'Hide nest' : 'Show nest'}
+              </button>
+            )}
+            {view === '3d' && (
+              <button aria-pressed={spectate} onClick={() => setSpectate(!spectate)} className={`${btn} ${spectate ? 'border-accent text-accent' : ''}`}>
+                {spectate ? 'Leave spectator' : 'Spectator'}
               </button>
             )}
             {selected !== null && (
@@ -429,7 +442,9 @@ export function App() {
           </div>
           {view !== 'map' && (
             <p className="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md bg-canvas/80 px-2 py-1 text-xs text-muted">
-              {view === '3d' ? 'Drag to orbit, scroll to zoom, right-drag to pan' : 'Scroll to zoom, drag to pan, double-click to reset. Hover an ant to see what it is doing, click to select it'}
+              {view === '3d' && spectate
+                ? 'Spectator: W A S D fly, Space up, Shift down, Ctrl faster. Click to look with the mouse (or drag), scroll for speed, Esc to leave'
+                : view === '3d' ? 'Drag to orbit, scroll to zoom, right-drag to pan' : 'Scroll to zoom, drag to pan, double-click to reset. Hover an ant to see what it is doing, click to select it'}
             </p>
           )}
         </div>

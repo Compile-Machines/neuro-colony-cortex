@@ -12,10 +12,13 @@ interface ViewProps {
   cutaway?: boolean;
   /** 3D only: the cutaway opened or closed by itself (following an ant underground). */
   onCutaway?: (on: boolean) => void;
+  /** 3D only: spectator camera (fly freely, through soil). */
+  spectate?: boolean;
+  onSpectate?: (on: boolean) => void;
 }
 
 /** 3D view (WebGL): modelled ants, terrain, water and material. */
-export function World3DView({ attach, interaction, events, selected, follow, cutaway = false, onCutaway }: ViewProps) {
+export function World3DView({ attach, interaction, events, selected, follow, cutaway = false, onCutaway, spectate = false, onSpectate }: ViewProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<World3D | null>(null);
@@ -44,12 +47,16 @@ export function World3DView({ attach, interaction, events, selected, follow, cut
   useEffect(() => {
     if (viewRef.current) viewRef.current.onCutawayChange = onCutaway ?? null;
   }, [onCutaway]);
+  useEffect(() => viewRef.current?.setSpectator(spectate), [spectate]);
+  useEffect(() => {
+    if (viewRef.current) viewRef.current.onSpectatorChange = onSpectate ?? null;
+  }, [onSpectate]);
 
   return (
     <div ref={boxRef} className="absolute inset-0">
       <canvas
         ref={canvasRef}
-        className={`block h-full w-full ${interaction.mode === 'paint' ? 'cursor-crosshair' : 'cursor-grab'}`}
+        className={`block h-full w-full ${spectate ? 'cursor-crosshair' : interaction.mode === 'paint' ? 'cursor-crosshair' : 'cursor-grab'}`}
         role="img"
         aria-label="3D view of the colony"
       />

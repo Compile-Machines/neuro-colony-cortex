@@ -9,7 +9,7 @@ const SLUMP = 4;
 /** Soil thinner than this is not there at all. */
 const MIN_H = 0.012;
 /** Over this thickness the edge fades in, so soil feathers into the ground instead of a hard rim. */
-const FEATHER = 0.12;
+const FEATHER = 0.09;
 /** Lift of the faded edge above the ground (avoids flicker where they meet). */
 const LIFT = 0.012;
 
@@ -170,11 +170,15 @@ export class SoilMound {
         const i = y * cols + x;
         const wx = x0 + x / RES, wy = y0 + y / RES;
         let h = sample(wx, wy);
+        // Opacity follows the soil before the crater is cut: the crater wall is soil, not a gap.
+        const solid = Math.max(0, h - MIN_H);
+        let rim = 0;
         if (hole) {
           // Keep the entrance open: the mound falls away into a crater around it.
           const d = Math.hypot(wx - hole.x, wy - hole.y);
           const k = Math.min(1, Math.max(0, (d - hole.r) / 1.2));
           h *= k * k * (3 - 2 * k);
+          rim = 1 - k;
         }
         const ground = heightAt(wx, wy);
         // Thin edges fade to nothing, so the mound meets the ground without a step.
@@ -185,8 +189,8 @@ export class SoilMound {
         pos[i * 3 + 1] = ground + LIFT + h + (n - 0.5) * Math.min(0.09, h * 0.3);
         pos[i * 3 + 2] = wy;
         // Fresh soil is darker where it is deep, lighter and drier on thin edges.
-        c.copy(SOIL_DARK).lerp(SOIL_LIGHT, Math.min(1, 0.35 + 0.5 * n - Math.min(0.4, h * 0.25)));
-        const a = Math.min(1, h / FEATHER);
+        c.copy(SOIL_DARK).lerp(SOIL_LIGHT, Math.max(0, Math.min(1, 0.35 + 0.5 * n - Math.min(0.4, h * 0.25) - rim * 0.5)));
+        const a = Math.min(1, solid / FEATHER);
         col[i * 4] = c.r;
         col[i * 4 + 1] = c.g;
         col[i * 4 + 2] = c.b;

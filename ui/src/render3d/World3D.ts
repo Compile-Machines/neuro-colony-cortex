@@ -146,6 +146,15 @@ export class World3D {
   private autoCutaway = false;
   /** Fires when the cutaway opens or closes by itself, so the toolbar can show it. */
   onCutawayChange: ((on: boolean) => void) | null = null;
+  /** Spectator camera (fly freely, through soil): called when it turns on or off by itself. */
+  onSpectatorChange: ((on: boolean) => void) | null = null;
+  private spectating = false;
+  private keys = new Set<string>();
+  private yaw = 0;
+  private pitch = 0;
+  /** Fly speed in world units per second (scroll to change). */
+  private flySpeed = 6;
+  private lastLoop = 0;
   private marker: THREE.Mesh;
   /** The nest underground, shown as a cutaway through the world at the entrance. */
   private nest3d = new Nest3D();
@@ -234,6 +243,10 @@ export class World3D {
 
     canvas.addEventListener('pointerdown', this.onDown);
     canvas.addEventListener('pointermove', this.onMove);
+    canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    window.addEventListener('keydown', this.onKey);
+    window.addEventListener('keyup', this.onKey);
+    window.addEventListener('blur', this.onBlur);
     canvas.addEventListener('pointerup', this.onUp);
     canvas.addEventListener('pointerleave', this.onLeave);
 
@@ -574,6 +587,11 @@ export class World3D {
     this.onCutawayChange?.(on);
     this.nest3d.setVisible(on);
     this.nest3d.update(this.frame?.underground ?? null);
+    // The spectator camera stays where it is flown to.
+    if (this.spectating) {
+      this.controls.maxPolarAngle = on ? Math.PI - 0.05 : 1.45;
+      return;
+    }
     if (on) {
       this.savedView = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
       const v = this.nest3d.viewpoint(this.camera);
@@ -612,13 +630,88 @@ export class World3D {
     }
   }
 
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.spectating) return;
+    e.preventDefault();
+    this.flySpeed = Math.max(0.5, Math.min(60, this.flySpeed * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+  };
+
+  private onKey = (e: KeyboardEvent): void => {
+    if (!this.spectating) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    const fly = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    if (!fly.includes(e.code)) return;
+    e.preventDefault();
+    if (e.type === 'keydown') this.keys.add(e.code);
+    else this.keys.delete(e.code);
+  };
+
+  private onBlur = (): void => this.keys.clear();
+
+  /**
+   * Spectator camera: fly anywhere, straight through soil, like a game's spectator / no-clip
+   * mode. The nest is shown (ground see-through); every tunnel surface faces into its tunnel, so
+   * from inside the soil the walls nearest the camera fall away and the tunnels around it show.
+   */
+  setSpectator(on: boolean): void {
+    if (on === this.spectating) return;
+    if (on) {
+      this.setCutaway(true);
+      const d = new THREE.Vector3();
+      this.camera.getWorldDirection(d);
+      this.yaw = Math.atan2(d.x, d.z);
+      this.pitch = Math.asin(Math.max(-1, Math.min(1, d.y)));
+      this.spectating = true;
+      this.controls.enabled = false;
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    } else {
+      this.spectating = false;
+      this.keys.clear();
+      if (document.pointerLockElement === this.canvas) document.exitPointerLock();
+      // Orbit around the point the camera was looking at.
+      const d = new THREE.Vector3();
+      this.camera.getWorldDirection(d);
+      this.controls.target.copy(this.camera.position).addScaledVector(d, 6);
+      this.controls.enabled = true;
+      this.controls.update();
+    }
+    this.onSpectatorChange?.(on);
+  }
+
+  private fly(dt: number): void {
+    const k = this.keys;
+    const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
+    const right = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    const move = new THREE.Vector3();
+    if (k.has('KeyW') || k.has('ArrowUp')) move.add(dir);
+    if (k.has('KeyS') || k.has('ArrowDown')) move.sub(dir);
+    if (k.has('KeyD') || k.has('ArrowRight')) move.add(right);
+    if (k.has('KeyA') || k.has('ArrowLeft')) move.sub(right);
+    if (k.has('Space') || k.has('KeyE')) move.y += 1;
+    if (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('KeyQ')) move.y -= 1;
+    if (move.lengthSq() > 0) {
+      const fast = k.has('ControlLeft') || k.has('ControlRight') ? 3 : 1;
+      this.camera.position.addScaledVector(move.normalize(), this.flySpeed * fast * dt);
+    }
+    this.camera.lookAt(this.camera.position.clone().add(dir));
+  }
+
   private loop(): void {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - (this.lastLoop || now)) / 1000);
+    this.lastLoop = now;
     this.applyXray();
     this.updateAnts();
-    this.updateFollow();
-    this.controls.update();
+    if (this.spectating) {
+      this.marker.visible = false;
+      this.fly(dt);
+    } else {
+      this.updateFollow();
+      this.controls.update();
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -742,6 +835,11 @@ export class World3D {
 
   private onDown = (e: PointerEvent): void => {
     if (e.button !== 0) return;
+    if (this.spectating) {
+      // Click to look with the mouse (as in a game); Escape gives the pointer back.
+      if (document.pointerLockElement !== this.canvas) this.canvas.requestPointerLock?.()?.catch?.(() => {});
+      return;
+    }
     this.downAt = { x: e.clientX, y: e.clientY };
     if (this.interaction.mode === 'paint') {
       this.painting = true;
@@ -751,6 +849,14 @@ export class World3D {
   };
 
   private onMove = (e: PointerEvent): void => {
+    if (this.spectating) {
+      // Mouse look: with the pointer locked, or while dragging.
+      if (document.pointerLockElement === this.canvas || e.buttons & 1) {
+        this.yaw -= e.movementX * 0.0025;
+        this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - e.movementY * 0.0025));
+      }
+      return;
+    }
     if (this.interaction.mode !== 'paint') return;
     const p = this.pickGround(e.clientX, e.clientY);
     this.brush.visible = !!p;
@@ -835,6 +941,11 @@ export class World3D {
   dispose(): void {
     this.nest3d.dispose();
     this.mound.dispose();
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('keyup', this.onKey);
+    window.removeEventListener('blur', this.onBlur);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    if (document.pointerLockElement === this.canvas) document.exitPointerLock();
     this.canvas.removeEventListener('pointerdown', this.onDown);
     this.canvas.removeEventListener('pointermove', this.onMove);
     this.canvas.removeEventListener('pointerup', this.onUp);
