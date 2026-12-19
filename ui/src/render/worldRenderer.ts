@@ -173,5 +173,14 @@ export class WorldRenderer implements WorldDrawer {
       ctx.fillStyle = f.antCarry[a] === Carry.Food ? '#fde047' : f.antCarry[a] === Carry.Twig ? '#d6a15c' : '#d8d2c6';
       ctx.fillRect(x - r * 0.6, y - r * 0.6, r * 1.2, r * 1.2);
     }
+    if (fa !== null && fa < f.antX.length && f.antAlive[fa]) {
+      // Ring around the ant being followed.
+      ctx.strokeStyle = '#ffd98a';
+      ctx.lineWidth = Math.max(1.5, r * 0.5);
+      ctx.beginPath();
+      ctx.arc(ox + f.antX[fa] * scale, oy + f.antY[fa] * scale, r * 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
   }
 }

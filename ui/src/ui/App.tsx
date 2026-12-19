@@ -386,11 +386,11 @@ export function App() {
           )}
           <div className="absolute top-2.5 left-2.5 flex gap-1.5">
             <div className="rounded-md bg-canvas/85 backdrop-blur-sm">
-              <Segmented label="World view" value={view} onChange={setView} options={[{ value: '3d', label: '3D' }, { value: 'map', label: 'Map' }, { value: 'nest', label: 'Nest underground' }]} />
+              <Segmented label="World view" value={view} onChange={setView} options={[{ value: '3d', label: '3D' }, { value: 'map', label: 'Map' }, { value: 'nest', label: 'Nest' }]} />
             </div>
             {view === '3d' && (
               <button aria-pressed={cutaway} onClick={() => setCutaway(!cutaway)} className={`${btn} ${cutaway ? 'border-accent text-accent' : ''}`}>
-                {cutaway ? 'Hide nest' : 'Show nest underground'}
+                {cutaway ? 'Hide nest' : 'Show nest'}
               </button>
             )}
             {view !== 'nest' && selected !== null && (
@@ -400,9 +400,9 @@ export function App() {
                   value={follow}
                   onChange={setFollow}
                   options={[
-                    { value: 'off', label: 'Free camera' },
-                    { value: 'chase', label: `Follow ant ${selected}` },
-                    ...(view === '3d' ? [{ value: 'above' as const, label: 'From above' }] : []),
+                    { value: 'off', label: 'Free' },
+                    { value: 'chase', label: `Follow ${selected}` },
+                    ...(view === '3d' ? [{ value: 'above' as const, label: 'Above' }] : []),
                   ]}
                 />
               </div>
