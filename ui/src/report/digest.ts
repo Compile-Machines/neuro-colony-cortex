@@ -19,6 +19,8 @@ export interface ReportContext {
   brainLabel: string;
   signals: { pheromones: boolean; antSignals: boolean; colonySignal: boolean };
   learnRate: number;
+  /** Lines about the underground nest and its queen, already worded (empty when it is off). */
+  nest?: string[];
   /** Lines about background training (pretraining, evolution), already worded. */
   training: string[];
 }
@@ -177,6 +179,8 @@ export function buildDigest(prev: Snapshot, cur: Snapshot, prevRates: Rates | nu
   if ((cur.stats.waterStored ?? 0) > 1) facts.push(`Standing water: ${f1(cur.stats.waterStored)} (was ${f1(prev.stats.waterStored ?? 0)}).`);
   if (ctx.brainKind === 'neural')
     facts.push(`Colony brain: ${cur.stats.links ?? 0} temporary links between ants, ${cur.stats.firing ?? 0} colony neurons firing now, colony signal ${(cur.stats.colonySignal ?? 0).toFixed(3)}.`);
+
+  facts.push(...(ctx.nest ?? []));
 
   // ---- Learning during life ----
   if (cur.learning.on && prev.learning.on) {

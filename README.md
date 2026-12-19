@@ -48,8 +48,22 @@ so "pick up" digs a pellet and "carry home" brings it up. Soil brought up is ord
 material: each ant puts it down where its own brain decides (not inside the nest), loose soil
 slides to its angle of repose, and the mound is only that soil. Every pellet is accounted for
 (dug = loose in tunnels + in ants' jaws + on the surface, tested). No tunnel or chamber is
-programmed. Simplified: a 2D slice, no gravity underground, one entrance, food is stored at
-the surface.
+programmed. The nest is a 3D block of soil (80 x 128 x 80 cells, harder layers with depth, rock
+blobs). Ants walk on whatever soil touches them (floor, wall or ceiling): the brain steers left
+and right on that surface, walking into soil means climbing onto it, and with nothing to hold an
+ant falls. The head looks slightly down at the surface ahead, so digging forward also digs
+downward. "Home" underground is the shortest way out along the dug tunnels (the ant's route
+memory); where that points off the surface it stands on, the ant goes straight until it meets a
+wall to climb. In 3D the nest is drawn as a smooth surface over the dug cells, seen through the
+soil. Simplified: soil does not cave in, one entrance, food is stored at the surface.
+
+**The queen** (`engine/src/queen.rs`) lives in the founding chamber while the nest is open.
+She lays at most one egg every 15 simulated seconds: the first 8 from her founding reserve,
+then each costs 2 food the foragers delivered, so the colony grows as fast as it forages.
+Egg 30 s, larva 45 s, pupa 30 s, then a new worker joins the colony underground with the
+founding brain plus its own small differences (not what older ants learned). Up to 1000 ants.
+Her rules are written, not learned. With the nest closed there is no queen and no growth, so
+training and comparisons are unaffected. Tests: `engine/tests/queen.rs`.
 
 ## Following and inspecting one ant
 

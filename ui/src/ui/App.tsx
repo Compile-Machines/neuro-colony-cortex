@@ -3,7 +3,7 @@ import { DEFAULT_ANTS, JOB_NAMES, TICKS_PER_SECOND } from '../engine/constants';
 import { Tool } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import type { FollowMode, Interaction } from '../render3d/World3D';
-import type { RunRequest, SimSpeed } from '../workers/protocol';
+import type { LiveFrame, RunRequest, SimSpeed } from '../workers/protocol';
 import { BrainView } from './BrainView';
 import { btn, btnLink, btnPrimary, FieldLabel, Listbox, Panel, Row, Segmented, Toggle } from './controls';
 import { Inspector } from './Inspector';
@@ -19,6 +19,24 @@ import { useSimulation } from './useSimulation';
 import { World3DView, WorldMapView } from './WorldView';
 
 const JOB_KEYS = ['jobSearching', 'jobCarrying', 'jobBuilding', 'jobResting'];
+
+/** The underground nest and its queen, worded for the colony reports (only engine numbers). */
+function nestLines(f: LiveFrame | null): string[] {
+  const u = f?.underground;
+  if (!u) return [];
+  const lines = [`Underground nest: ${u.stats.undergroundNow} ants below ground now, ${u.stats.pelletsDug} soil pellets dug so far, deepest point ${u.stats.maxDepth} cells down.`];
+  const q = u.queen;
+  if (q) {
+    const st = q.stats;
+    lines.push(
+      `Queen: ${st.eggsLaid} eggs laid and ${st.workersBorn} new workers born so far; brood now ${st.eggs} eggs, ${st.larvae} larvae, ${st.pupae} pupae. Colony size now ${u.colony} ants.`,
+      st.reserve > 0
+        ? `The queen is still laying from her founding reserve (${st.reserve} eggs left).`
+        : `Her founding reserve is used up: each egg now costs ${q.rules.eggCost} delivered food, and ${st.foodStore} delivered food is waiting (${Math.floor(st.foodStore / q.rules.eggCost)} eggs' worth).`,
+    );
+  }
+  return lines;
+}
 
 /** Background training, worded for the colony reports (only real numbers from the training state). */
 function trainingLines(t: ReturnType<typeof useTraining>): string[] {
@@ -153,6 +171,7 @@ export function App() {
       brainLabel: s?.controller ?? '',
       signals,
       learnRate,
+      nest: nestLines(s),
     },
     training: trainingLines(training),
   });

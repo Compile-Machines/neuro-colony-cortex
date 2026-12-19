@@ -54,6 +54,8 @@ fn the_same_ants_go_down_dig_and_bring_soil_up() {
         s.step();
         let below = (0..s.ants.count).filter(|&a| s.ants.underground[a] != 0).count();
         most_below = most_below.max(below);
+        // The queen's brood hatches into new workers, so the colony can grow.
+        ever_below.resize(s.ants.count, false);
         for a in 0..s.ants.count {
             ever_below[a] |= s.ants.underground[a] != 0;
         }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { TICKS_PER_SECOND } from '../engine/constants';
 import { UgEvent, type UndergroundFrame } from '../engine/engine';
-import { ACTIVITY_COLORS } from '../render/nestRenderer';
+import { ACTIVITY_COLORS, BROOD_COLORS } from '../render/nestRenderer';
 import { Panel, Row, Segmented } from './controls';
 
 const WORKERS = ['0', '20', '40', '80', '160'];
@@ -22,9 +22,46 @@ function describe(e: UndergroundFrame['events'][number], ground: number): string
       return `Ant ${e.ant} went down the entrance`;
     case UgEvent.CameUp:
       return `Ant ${e.ant} came up empty-handed`;
+    case UgEvent.EggLaid:
+      return 'The queen laid an egg';
+    case UgEvent.Hatched:
+      return `A new worker hatched: ant ${e.ant}`;
     default:
       return `Ant ${e.ant} picked up a loose pellet at depth ${depth}`;
   }
+}
+
+const secs = (ticks: number) => `${Math.round(ticks / TICKS_PER_SECOND)} s`;
+
+/** The queen and her brood, with the rules she follows (engine/src/queen.rs). */
+function QueenSection({ q }: { q: NonNullable<UndergroundFrame['queen']> }) {
+  const st = q.stats;
+  const brood = [st.eggs, st.larvae, st.pupae];
+  return (
+    <>
+      <h3 className="mt-4 mb-1 text-xs font-medium">Queen</h3>
+      <div className="flex items-center justify-between gap-2 py-[3px] text-[13px]">
+        <span className="text-muted">Brood now</span>
+        <span className="flex gap-3 tabular-nums">
+          {q.stageNames.map((n, i) => (
+            <span key={n} className="flex items-center gap-1" title={n}>
+              <span className="size-2 rounded-full" style={{ background: BROOD_COLORS[i] }} aria-hidden="true" />
+              {brood[i]} <span className="text-muted">{['eggs', 'larvae', 'pupae'][i] ?? n}</span>
+            </span>
+          ))}
+        </span>
+      </div>
+      <Row label="Eggs laid, workers born" value={`${st.eggsLaid.toLocaleString()}, ${st.workersBorn.toLocaleString()}`} />
+      <Row label="Founding reserve left" value={`${st.reserve} eggs`} />
+      <Row label="Delivered food for eggs" value={`${st.foodStore.toLocaleString()} (${Math.floor(st.foodStore / q.rules.eggCost)} eggs)`} />
+      <p className="mt-1 text-xs text-muted">
+        She lays at most one egg every {secs(q.rules.layEvery)}. After her founding reserve, each egg costs {q.rules.eggCost} food the
+        foragers delivered, so the colony grows as fast as it forages. Egg {secs(q.rules.stages[0])}, larva {secs(q.rules.stages[1])},
+        pupa {secs(q.rules.stages[2])}, then a new worker with the colony's founding brain and its own small differences. Her
+        rules are written, not learned.
+      </p>
+    </>
+  );
 }
 
 /** The underground nest: who is down there, what they have dug, where the soil went, and a live log. */
@@ -62,7 +99,7 @@ export function NestPanel({
         The same ants that forage walk into the entrance at the centre of the nest, each with its own brain. Underground, soil
         straight ahead feels like food and the entrance is home, so digging and carrying soil up come from what each brain
         learned. Soil brought up is put down wherever the ant decides: the mound is only that soil. No tunnel is programmed.
-        A 2D slice, without gravity.
+        The nest is a 3D block of soil; ants walk on floors, walls and ceilings and fall with nothing to hold.
       </p>
       <div className="mb-3 space-y-1.5">
         <span className="block text-[13px] text-muted">Room underground, ants at once (a new nest)</span>
@@ -76,6 +113,8 @@ export function NestPanel({
           <Row label="Carried up and out" value={nest.stats.pelletsCarriedUp.toLocaleString()} />
           <Row label="Tunnel and chamber area" value={`${nest.stats.openCells.toLocaleString()} cells`} />
           <Row label="Deepest point" value={`${nest.stats.maxDepth} cells down`} />
+
+          {nest.queen && <QueenSection q={nest.queen} />}
 
           <h3 className="mt-4 mb-1 text-xs font-medium">Where the dug soil is</h3>
           <Row label="On the surface (the mound)" value={nest.soil.surface.toLocaleString()} />

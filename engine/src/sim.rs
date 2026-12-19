@@ -199,7 +199,8 @@ impl Simulation {
     fn queen_step(&mut self) {
         let (Some(q), Some(u)) = (&mut self.queen, &mut self.underground) else { return };
         let laid = q.stats.eggs_laid;
-        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count);
+        let below = (0..self.ants.count).filter(|&a| self.ants.underground[a] != 0 && self.ants.alive[a] != 0).count();
+        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count, u.capacity.saturating_sub(below));
         if q.stats.eggs_laid > laid {
             let p = q.brood.last().map_or([0.0; 3], |b| b.pos);
             u.events.push(crate::underground::Event {

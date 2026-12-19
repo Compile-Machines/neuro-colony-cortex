@@ -178,6 +178,12 @@ pub struct Underground {
     pub tick: u64,
     /// Bumped whenever soil or loose pellets change (views rebuild from it).
     pub version: u32,
+    /// Steps along open tunnels to the top of the shaft (u16::MAX: not connected). Recomputed
+    /// when a cell is dug open; this is the ant's memory of the way out along its tunnels.
+    home: Vec<u16>,
+    home_cells: Vec<u32>,
+    opened: u32,
+    home_for: u32,
 }
 
 impl Underground {
@@ -247,6 +253,10 @@ impl Underground {
             events: Vec::new(),
             tick: 0,
             version: 0,
+            home: vec![u16::MAX; CELLS],
+            home_cells: Vec::new(),
+            opened: 0,
+            home_for: u32::MAX,
         };
         u.recount();
         u
@@ -367,8 +377,83 @@ impl Underground {
         self.up[a * 3..a * 3 + 3].copy_from_slice(&up);
     }
 
+    /// Breadth-first distances through open cells from the top of the shaft.
+    fn update_home(&mut self) {
+        if self.home_for == self.opened {
+            return;
+        }
+        self.home_for = self.opened;
+        for &c in &self.home_cells {
+            self.home[c as usize] = u16::MAX;
+        }
+        self.home_cells.clear();
+        let (ex, ez) = (self.entrance_x, self.entrance_z);
+        for (x, z) in [(ex - 1, ez - 1), (ex, ez - 1), (ex - 1, ez), (ex, ez)] {
+            let c = idx(x, 0, z);
+            if self.soil[c] == 0 {
+                self.home[c] = 0;
+                self.home_cells.push(c as u32);
+            }
+        }
+        let mut head = 0;
+        while head < self.home_cells.len() {
+            let c = self.home_cells[head] as usize;
+            head += 1;
+            let (x, z, y) = ((c % W) as i32, ((c / W) % L) as i32, (c / (W * L)) as i32);
+            let d = self.home[c] + 1;
+            for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if nx < 0 || ny < 0 || nz < 0 || nx >= W as i32 || ny >= D as i32 || nz >= L as i32 {
+                    continue;
+                }
+                let n = idx(nx as usize, ny as usize, nz as usize);
+                if self.soil[n] == 0 && self.home[n] == u16::MAX {
+                    self.home[n] = d;
+                    self.home_cells.push(n as u32);
+                }
+            }
+        }
+    }
+
+    /// Direction of the next step on the way out along the tunnels, with the remaining steps.
+    fn way_out(&self, p: V3) -> Option<(V3, u16)> {
+        let c = Self::cell(p)?;
+        let here = self.home[c];
+        if here == u16::MAX {
+            return None;
+        }
+        if here == 0 {
+            let t = add(self.exit(), p, -1.0);
+            return Some((norm(t).unwrap_or([0.0, -1.0, 0.0]), 0));
+        }
+        let (x, y, z) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        let mut best: Option<(u16, i32, V3)> = None;
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                    if nx < 0 || ny < 0 || nz < 0 || nx >= W as i32 || ny >= D as i32 || nz >= L as i32 {
+                        continue;
+                    }
+                    let d = self.home[idx(nx as usize, ny as usize, nz as usize)];
+                    if d >= here {
+                        continue;
+                    }
+                    let k = dx * dx + dy * dy + dz * dz;
+                    if best.is_none_or(|(bd, bk, _)| d < bd || (d == bd && k < bk)) {
+                        // Toward the centre of that cell.
+                        let t = [nx as f32 + 0.5 - p[0], ny as f32 + 0.5 - p[1], nz as f32 + 0.5 - p[2]];
+                        best = Some((d, k, t));
+                    }
+                }
+            }
+        }
+        best.and_then(|(_, _, t)| norm(t)).map(|t| (t, here))
+    }
+
     /// Fill the inputs of every colony ant that is underground, from its body down here.
     pub fn sense(&mut self, ants: &mut Ants) {
+        self.update_home();
         let here: Vec<(usize, usize)> = (0..ants.count)
             .filter(|&a| ants.alive[a] != 0 && ants.underground[a] != 0)
             .filter_map(|a| Self::cell(self.body(a).0).map(|c| (a, c)))
@@ -394,12 +479,23 @@ impl Underground {
                 Some(_) => 0.75,
                 None => 0.0,
             };
-            // Direction to the exit, on the surface the ant stands on.
-            let t = add(exit, p, -1.0);
-            let rel = libm::atan2f(dot(up, cross(h, t)), dot(h, t));
-            inp[4] = libm::sinf(rel);
-            inp[5] = libm::cosf(rel);
-            inp[6] = (dot(t, t).sqrt() / 64.0).min(1.0);
+            // The way out along the tunnels, on the surface the ant stands on. When it points
+            // off that surface (the exit is overhead), the ant keeps going straight until it
+            // meets a wall it can climb.
+            let (t, steps) = self.way_out(p).unwrap_or_else(|| {
+                let t = add(exit, p, -1.0);
+                (norm(t).unwrap_or(h), dot(t, t).sqrt() as u16)
+            });
+            let flat = add(t, up, -dot(up, t));
+            let (s, c) = if dot(flat, flat) < 0.35 * 0.35 {
+                (0.0, 1.0)
+            } else {
+                let rel = libm::atan2f(dot(up, cross(h, flat)), dot(h, flat));
+                (libm::sinf(rel), libm::cosf(rel))
+            };
+            inp[4] = s;
+            inp[5] = c;
+            inp[6] = (f32::from(steps) / 64.0).min(1.0);
             inp[7] = if ants.carrying[a] == carry::SOIL { 1.0 } else { 0.0 };
             let (cx, cy, cz) = (p[0] as i32, p[1] as i32, p[2] as i32);
             let (mut n, mut loose, mut seen) = (0u32, 0u32, 0u32);
@@ -499,6 +595,7 @@ impl Underground {
                         ants.carrying[a] = carry::SOIL;
                         self.stats.pellets_dug += 1;
                         if self.soil[c] == 0 {
+                            self.opened += 1;
                             self.stats.open_cells += 1;
                             self.stats.max_depth = self.stats.max_depth.max((c / (W * L)) as u32 + 1);
                         }

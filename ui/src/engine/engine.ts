@@ -191,7 +191,20 @@ export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntPos: 4, A
 /** Soil value of rock (cannot be dug). */
 export const UG_ROCK = 255;
 /** Underground log event kinds (engine/src/underground.rs log). */
-export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5 } as const;
+export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5, EggLaid: 6, Hatched: 7 } as const;
+
+/** The queen in the founding chamber (engine/src/queen.rs). */
+export interface QueenReport {
+  /** x, depth, z in underground cells. */
+  pos: [number, number, number];
+  heading: number;
+  stats: { eggsLaid: number; workersBorn: number; foodUsed: number; reserve: number; foodStore: number; eggs: number; larvae: number; pupae: number };
+  /** Flat: x, depth, z, stage (0 egg, 1 larva, 2 pupa) per brood item. */
+  brood: number[];
+  stageNames: string[];
+  /** Ticks between eggs, food per egg, and the egg / larva / pupa stage lengths in ticks. */
+  rules: { layEvery: number; eggCost: number; stages: number[] };
+}
 
 export interface UndergroundReport {
   /** The nest block in cells: across (x), down (depth), along (z). */
@@ -224,6 +237,8 @@ export interface UndergroundReport {
   /** Events since the previous report: tick, ant (colony id), kind (UgEvent), cell x / depth / z. */
   events: { tick: number; ant: number; kind: number; x: number; y: number; z: number }[];
   hash: number;
+  /** The queen, while the nest is open. */
+  queen: QueenReport | null;
 }
 
 /** Rows of open air drawn above the ground in the side view. */
@@ -493,7 +508,10 @@ export class Evolution {
 export class Sim {
   readonly width: number;
   readonly height: number;
-  readonly antCount: number;
+  /** Colony size now: grows when the queen's brood hatches. */
+  get antCount(): number {
+    return this.x.sim_ant_count(this.h);
+  }
   private freed = false;
 
   constructor(
@@ -505,7 +523,6 @@ export class Sim {
   ) {
     this.width = x.sim_width(h);
     this.height = x.sim_height(h);
-    this.antCount = x.sim_ant_count(h);
   }
 
   step(ticks = 1): void {
