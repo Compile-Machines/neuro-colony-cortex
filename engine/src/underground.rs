@@ -19,7 +19,10 @@
 //! An ant that reaches the top of the shaft climbs out holding whatever it holds. Soil it
 //! brings up is ordinary surface material, put down where the ant decides. Every pellet is
 //! accounted for (`soil_accounted`). Foragers leave food at the nest entrance, which is the
-//! colony's store; ants that decide to feed the queen or larvae fetch it there (care.rs). Loose
+//! colony's store. With care on (`Simulation::care`) an ant can pick a piece up there, carry it in
+//! its jaws and put it down anywhere; a hungry queen or larva eats what lies within its reach.
+//! Ants smell hunger along the tunnels (`hunger smell` senses) and feel food near and in their
+//! jaws. What they do with those senses is up to each ant's network: nothing steers them. Loose
 //! pellets fall to the tunnel floor. Simplifications: soil does not cave in, one entrance.
 
 use crate::ants::{Ants, N_INPUTS, N_OUTPUTS, event, out};
@@ -63,10 +66,10 @@ pub mod activity {
     pub const FOLLOWING: u8 = 3;
     pub const EXPLORING: u8 = 4;
     pub const RESTING: u8 = 5;
-    /// Fetching food for, or feeding, the queen or the larvae.
+    /// Holding food inside the nest.
     pub const NURSING: u8 = 6;
     pub const COUNT: usize = 7;
-    pub const NAMES: [&str; COUNT] = ["digging", "hauling soil", "dropping soil", "following a trail", "exploring", "resting", "nursing"];
+    pub const NAMES: [&str; COUNT] = ["digging", "hauling soil", "dropping soil", "following a trail", "exploring", "resting", "carrying food"];
 }
 
 /// Logged events (kind values).
@@ -86,6 +89,7 @@ pub mod log {
     pub const FED_QUEEN: u8 = 8;
     pub const FED_LARVA: u8 = 9;
     pub const TOOK_FOOD: u8 = 10;
+    pub const LEFT_FOOD: u8 = 11;
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -225,13 +229,14 @@ pub struct Underground {
     home_cells: Vec<u32>,
     opened: u32,
     home_for: u32,
-    /// The same toward the queen: her scent, followed along the tunnels.
-    inward: Vec<u16>,
-    inward_cells: Vec<u32>,
-    inward_for: u32,
-    /// Per ant: 1 if it wants to take food from the store (set by care.rs each tick).
-    pub fetch: Vec<u8>,
-    /// Loose pellets fall to the floor. On for colonies with minds; off in the simpler model that
+    /// The same from whoever is hungry: how their smell spreads along the tunnels.
+    hunger: Vec<u16>,
+    hunger_cells: Vec<u32>,
+    /// Cells where food lies in the tunnels, one entry per piece.
+    pub food: Vec<u32>,
+    /// Pieces at the entrance store, as of this tick.
+    store: u64,
+    /// Loose pellets fall to the floor. On with care (see `Simulation::care`); off in the simpler model that
     /// networks are pretrained and compared in.
     pub settling: bool,
 }
@@ -307,10 +312,10 @@ impl Underground {
             home_cells: Vec::new(),
             opened: 0,
             home_for: u32::MAX,
-            inward: vec![u16::MAX; CELLS],
-            inward_cells: Vec::new(),
-            inward_for: u32::MAX,
-            fetch: Vec::new(),
+            hunger: vec![u16::MAX; CELLS],
+            hunger_cells: Vec::new(),
+            food: Vec::new(),
+            store: 0,
             settling: false,
         };
         u.recount();
@@ -443,20 +448,46 @@ impl Underground {
         flood(&self.soil, &mut self.home, &mut self.home_cells, &top);
     }
 
-    /// Distances through open cells from the queen at `at`.
-    pub(crate) fn update_inward(&mut self, at: V3) {
-        if self.inward_for == self.opened {
-            return;
+    /// Let the smell of everyone hungry spread through the open tunnels.
+    fn update_hunger(&mut self, q: Option<&Queen>) {
+        let mut from: Vec<usize> = Vec::new();
+        if let Some(q) = q {
+            from.extend(Self::cell(q.pos).filter(|_| q.hungry()));
+            from.extend(q.brood.iter().filter(|b| b.hungry()).filter_map(|b| Self::cell(b.pos)));
         }
-        self.inward_for = self.opened;
-        if let Some(c) = Self::cell(at) {
-            flood(&self.soil, &mut self.inward, &mut self.inward_cells, &[c]);
+        if !from.is_empty() || !self.hunger_cells.is_empty() {
+            flood(&self.soil, &mut self.hunger, &mut self.hunger_cells, &from);
         }
     }
 
-    /// Direction of the next step toward the queen, with the remaining steps.
-    pub(crate) fn inward(&self, p: V3) -> Option<(V3, u16)> {
-        Self::next_step(&self.inward, p)
+    /// In the very cell of someone hungry: the smell is all around.
+    fn at_hunger(&self, p: V3) -> Option<(V3, u16)> {
+        (self.hunger[Self::cell(p)?] == 0).then_some(([0.0; 3], 0))
+    }
+
+    /// Where `t` lies for an ant with head `h` standing on `up`: (side, ahead) on its surface.
+    /// Straight ahead when `t` points off that surface (it then walks until it can climb).
+    fn bearing(t: V3, h: V3, up: V3) -> (f32, f32) {
+        let flat = add(t, up, -dot(up, t));
+        if dot(flat, flat) < 0.35 * 0.35 {
+            return (0.0, 1.0);
+        }
+        let rel = libm::atan2f(dot(up, cross(h, flat)), dot(h, flat));
+        (libm::sinf(rel), libm::cosf(rel))
+    }
+
+    /// Lying food the ant at `p` can take in its jaws: the piece's place in `food`.
+    fn food_in_reach(&self, p: V3) -> Option<usize> {
+        self.food.iter().position(|&c| {
+            let t = add(Self::centre(c as usize), p, -1.0);
+            dot(t, t) < 1.5 * 1.5
+        })
+    }
+
+    /// Whether the store at the entrance is within reach and holds food.
+    fn store_in_reach(&self, p: V3) -> bool {
+        let t = add(self.exit(), p, -1.0);
+        self.store > 0 && dot(t, t) < EXIT_RADIUS * EXIT_RADIUS
     }
 
     /// Direction of the next step on the way out along the tunnels, with the remaining steps.
@@ -504,45 +535,9 @@ impl Underground {
         best.and_then(|(_, _, t)| norm(t)).map(|t| (t, here))
     }
 
-    /// The turn (-1..1) that brings ant `a` toward direction `t` on the surface it stands on, or
-    /// None when `t` points off that surface (then it walks on until it meets a wall to climb).
-    pub(crate) fn turn_toward(&self, a: usize, t: V3) -> Option<f32> {
-        let (_, h, up) = self.body(a);
-        let t = norm(t)?;
-        let flat = add(t, up, -dot(up, t));
-        if dot(flat, flat) < 0.35 * 0.35 {
-            return None;
-        }
-        Some((libm::atan2f(dot(up, cross(h, flat)), dot(h, flat)) / ANT_MAX_TURN).clamp(-1.0, 1.0))
-    }
-
     /// Centre of cell `c`.
     pub(crate) fn centre(c: usize) -> V3 {
         [(c % W) as f32 + 0.5, (c / (W * L)) as f32 + 0.5, ((c / W) % L) as f32 + 0.5]
-    }
-
-    /// Nearest loose pellets within `r` cells.
-    pub(crate) fn loose_near(&self, p: V3, r: i32) -> Option<usize> {
-        let c = [p[0] as i32, p[1] as i32, p[2] as i32];
-        let mut best = None;
-        for y in (c[1] - r).max(0)..=(c[1] + r).min(D as i32 - 1) {
-            for z in (c[2] - r).max(0)..=(c[2] + r).min(L as i32 - 1) {
-                for x in (c[0] - r).max(0)..=(c[0] + r).min(W as i32 - 1) {
-                    let i = idx(x as usize, y as usize, z as usize);
-                    let d = (x - c[0]).pow(2) + (y - c[1]).pow(2) + (z - c[2]).pow(2);
-                    if self.loose[i] > 0 && best.is_none_or(|(b, _)| d < b) {
-                        best = Some((d, i));
-                    }
-                }
-            }
-        }
-        best.map(|b| b.1)
-    }
-
-    /// Whether picking up now would take a loose pellet (rather than dig).
-    pub(crate) fn loose_in_reach(&self, a: usize) -> bool {
-        let (p, h, up) = self.body(a);
-        Self::cell(p).is_some_and(|c| self.loose[c] > 0) || self.face_ahead(p, h, up).is_some_and(|c| self.loose[c] > 0)
     }
 
     /// Loose pellets in cell `c` fall to the floor below (as far as there is room).
@@ -567,8 +562,11 @@ impl Underground {
     }
 
     /// Fill the inputs of every colony ant that is underground, from its body down here.
-    pub fn sense(&mut self, ants: &mut Ants) {
+    /// `q`: the queen, when she and her larvae depend on the ants (care on).
+    pub fn sense(&mut self, ants: &mut Ants, q: Option<&Queen>) {
         self.update_home();
+        self.update_hunger(q);
+        self.store = q.map_or(0, |q| q.stats.food_store);
         let here: Vec<(usize, usize)> = (0..ants.count)
             .filter(|&a| ants.alive[a] != 0 && ants.underground[a] != 0)
             .filter_map(|a| Self::cell(self.body(a).0).map(|c| (a, c)))
@@ -601,17 +599,17 @@ impl Underground {
                 let t = add(exit, p, -1.0);
                 (norm(t).unwrap_or(h), dot(t, t).sqrt() as u16)
             });
-            let flat = add(t, up, -dot(up, t));
-            let (s, c) = if dot(flat, flat) < 0.35 * 0.35 {
-                (0.0, 1.0)
-            } else {
-                let rel = libm::atan2f(dot(up, cross(h, flat)), dot(h, flat));
-                (libm::sinf(rel), libm::cosf(rel))
-            };
+            let (s, c) = Self::bearing(t, h, up);
             inp[4] = s;
             inp[5] = c;
             inp[6] = (f32::from(steps) / 64.0).min(1.0);
-            inp[7] = if ants.carrying[a] != carry::NONE { 1.0 } else { 0.0 };
+            inp[7] = if ants.carrying[a] == carry::SOIL { 1.0 } else { 0.0 };
+            if let Some((t, steps)) = Self::next_step(&self.hunger, p).or_else(|| self.at_hunger(p)) {
+                (inp[13], inp[14]) = Self::bearing(t, h, up);
+                inp[15] = 1.0 / (1.0 + f32::from(steps) / 8.0);
+            }
+            inp[16] = if self.food_in_reach(p).is_some() || self.store_in_reach(p) { 1.0 } else { 0.0 };
+            inp[17] = if ants.carrying[a] == carry::FOOD { 1.0 } else { 0.0 };
             let (cx, cy, cz) = (p[0] as i32, p[1] as i32, p[2] as i32);
             let (mut n, mut loose, mut seen) = (0u32, 0u32, 0u32);
             for dy in -1..=1 {
@@ -645,10 +643,6 @@ impl Underground {
         }
     }
 
-    pub(crate) fn log_at(&mut self, ant: usize, kind: u8, p: V3) {
-        self.log(ant, kind, Self::cell(p).unwrap_or(0));
-    }
-
     fn log(&mut self, ant: usize, kind: u8, c: usize) {
         let (x, z, y) = (c % W, (c / W) % L, c / (W * L));
         self.events.push(Event { tick: self.tick, ant: ant as u32, kind, x: x as u16, y: y as u16, z: z as u16 });
@@ -660,7 +654,18 @@ impl Underground {
     /// Apply the outputs of every underground ant: dig, carry, drop, walk. Sets its events
     /// (digging counts as picking up material, a pellet put down as dropping it) so rewards see
     /// what it did down here too.
-    pub fn act(&mut self, ants: &mut Ants) {
+    pub fn act(&mut self, ants: &mut Ants, mut q: Option<&mut Queen>) {
+        // Food lying in the tunnels falls to the floor, and whoever is hungry near it eats it.
+        for i in (0..self.food.len()).rev() {
+            let mut c = self.food[i] as usize;
+            while c + W * L < CELLS && self.soil[c + W * L] == 0 {
+                c += W * L;
+            }
+            self.food[i] = c as u32;
+            if q.as_mut().is_some_and(|q| q.eat(Self::centre(c)).is_some()) {
+                self.food.swap_remove(i);
+            }
+        }
         for a in 0..ants.count {
             if ants.underground[a] == 0 {
                 continue;
@@ -674,13 +679,16 @@ impl Underground {
                     self.settle(here);
                     ants.carrying[a] = carry::NONE;
                     self.version += 1;
+                } else if ants.carrying[a] == carry::FOOD {
+                    self.food.push(here as u32);
+                    ants.carrying[a] = carry::NONE;
                 }
                 continue;
             }
             let o: [f32; N_OUTPUTS] = ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS].try_into().unwrap();
             let (turn, speed) = (o[out::TURN].clamp(-1.0, 1.0), o[out::SPEED].clamp(0.0, 1.0));
             let mut did = None;
-            let mut ev = 0u8;
+            let mut ev = 0u16;
 
             // Stand on the soil that touches the body; with none, fall.
             let support = self.substrate(p);
@@ -695,7 +703,14 @@ impl Underground {
             }
             let holding = ants.carrying[a];
             if holding == carry::NONE && o[out::PICK_UP] > 0.5 {
-                if self.loose[here] > 0 {
+                if let Some(i) = self.food_in_reach(p).filter(|_| q.is_some()) {
+                    self.food.swap_remove(i);
+                    ants.carrying[a] = carry::FOOD;
+                } else if self.store_in_reach(p) && q.as_mut().is_some_and(|q| q.take_food()) {
+                    self.store -= 1;
+                    ants.carrying[a] = carry::FOOD;
+                    self.log(a, log::TOOK_FOOD, here);
+                } else if self.loose[here] > 0 {
                     self.loose[here] -= 1;
                     self.settle_above(here);
                     ants.carrying[a] = carry::SOIL;
@@ -740,6 +755,20 @@ impl Underground {
                 ev |= event::MATERIAL_DROPPED;
             }
 
+            if holding == carry::FOOD && o[out::DROP] > 0.5 {
+                ants.carrying[a] = carry::NONE;
+                match q.as_mut().and_then(|q| q.eat(p)) {
+                    Some(kind) => {
+                        ev |= event::FED_NESTMATE;
+                        self.log(a, kind, here);
+                    }
+                    None => {
+                        self.food.push(here as u32);
+                        self.log(a, log::LEFT_FOOD, here);
+                    }
+                }
+            }
+
             // Walk on the surface; walking into soil means climbing onto it.
             let (mut np, mut nh, mut nup) = (p, h, up);
             if support.is_none() {
@@ -781,6 +810,8 @@ impl Underground {
                 let inp = &ants.inputs[a * N_INPUTS..(a + 1) * N_INPUTS];
                 self.activity[a] = if ants.carrying[a] == carry::SOIL {
                     activity::HAULING
+                } else if ants.carrying[a] == carry::FOOD {
+                    activity::NURSING
                 } else if speed < 0.15 {
                     activity::RESTING
                 } else if inp[1] > 0.05 {
@@ -792,6 +823,7 @@ impl Underground {
             ants.job[a] = match self.activity[a] {
                 activity::DIGGING | activity::HAULING | activity::DROPPING => job::BUILDING,
                 activity::RESTING => job::RESTING,
+                activity::NURSING => job::CARRYING,
                 _ => job::SEARCHING,
             };
         }
@@ -823,14 +855,6 @@ impl Underground {
                 let (p, _, _) = self.body(a);
                 let t = add(p, exit, -1.0);
                 let d = dot(t, t).sqrt();
-                // The store is at the entrance: take food from it, or put back what nobody needed.
-                let fetching = ants.carrying[a] == carry::NONE && self.fetch.get(a) == Some(&1);
-                if d < EXIT_RADIUS && fetching && queen.as_mut().is_some_and(Queen::take_food) {
-                    ants.carrying[a] = carry::FOOD;
-                    self.lock[a] = 1;
-                    self.log(a, log::TOOK_FOOD, Self::cell(p).unwrap_or(0));
-                    continue;
-                }
                 // An ant that picked up soil right at the entrance may leave with it at once.
                 if self.settling && ants.carrying[a] == carry::SOIL {
                     self.lock[a] = 0;
@@ -841,15 +865,14 @@ impl Underground {
                     }
                     continue;
                 }
-                if d < EXIT_RADIUS && ants.carrying[a] == carry::FOOD {
-                    if let Some(q) = queen {
-                        q.put_back();
-                    }
-                    ants.carrying[a] = carry::NONE;
-                    self.lock[a] = 1;
-                    continue;
-                }
                 if d < EXIT_RADIUS {
+                    // Food stays at the store as it climbs out past it.
+                    if ants.carrying[a] == carry::FOOD {
+                        if let Some(q) = queen {
+                            q.put_back();
+                        }
+                        ants.carrying[a] = carry::NONE;
+                    }
                     let th = self.rng.range(-core::f64::consts::PI, core::f64::consts::PI) as f32;
                     ants.underground[a] = 0;
                     ants.x[a] = hx + libm::cosf(th) * 0.3;

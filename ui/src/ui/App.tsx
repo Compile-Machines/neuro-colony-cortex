@@ -14,7 +14,7 @@ import { NestPanel } from './NestPanel';
 import { NestView } from './NestView';
 import { AntBrainView } from './AntBrainView';
 import { Splitter } from './Splitter';
-import { type BrainRecord, useTraining } from './useTraining';
+import { COLONY_BRAIN, type BrainRecord, useTraining } from './useTraining';
 import { useSimulation } from './useSimulation';
 import { World3DView, WorldMapView } from './WorldView';
 
@@ -36,7 +36,7 @@ function nestLines(f: LiveFrame | null): string[] {
     );
     if (q.needsCare)
       lines.push(
-        `Ants chose to carry ${st.queenMeals} meals to the queen and ${st.larvaMeals} to larvae so far. Hungry now: ${st.queenHungry ? 'the queen and ' : ''}${st.larvaeHungry} larvae. Larvae starved so far: ${st.larvaeStarved}.`,
+        `Ants brought ${st.queenMeals} meals to the queen and ${st.larvaMeals} to larvae so far. Hungry now: ${st.queenHungry ? 'the queen and ' : ''}${st.larvaeHungry} larvae. Larvae starved so far: ${st.larvaeStarved}.`,
       );
   }
   return lines;
@@ -94,7 +94,6 @@ const DIVIDER = 10, PAD = 8;
 /** Width of a side panel that is folded away. */
 const STRIP = 34;
 const MAX_ANTS = 1000;
-const MINDS_DEFAULT = true;
 
 export function App() {
   const [preset, setPreset] = useState(params.get('preset') ?? 'foraging');
@@ -103,11 +102,10 @@ export function App() {
   const [brain, setBrain] = useState<'neural' | 'random' | 'instinct'>(
     params.get('brain') === 'random' ? 'random' : params.get('brain') === 'instinct' ? 'instinct' : 'neural',
   );
-  /** A trained brain loaded into the sandbox (null = the untrained one for this seed). */
-  const [loaded, setLoaded] = useState<BrainRecord | null>(null);
+  /** A trained brain loaded into the sandbox (null = the untrained one for this seed). Ants start
+   *  with the evolved colony brain; ?brain= in the address starts them untrained. */
+  const [loaded, setLoaded] = useState<BrainRecord | null>(params.has('brain') ? null : COLONY_BRAIN);
   const [learnOn, setLearnOn] = useState(false);
-  /** Each ant keeps its own memory and chooses its own goals (engine/src/mind.rs). */
-  const [mindsOn, setMindsOn] = useState(MINDS_DEFAULT);
   const [learnRate, setLearnRate] = useState(0.001);
   const [signals, setSignalsState] = useState({ pheromones: true, antSignals: true, colonySignal: true });
   const [layers, setLayers] = useState({ jobRings: true, pheromone: true, scent: false, water: true });
@@ -176,16 +174,11 @@ export function App() {
   useEffect(() => {
     if (selected === null) setFollow('off');
   }, [selected]);
-  // The worker sends the selected ant's own weights and mind (the inspector shows the mind).
+  // The worker sends the selected ant's own weights.
   const watched = brain === 'neural' ? selected : null;
   useEffect(() => {
     sim.watchAnt(watched);
   }, [watched]);
-  useEffect(() => {
-    sim.setMinds(mindsOn);
-  }, [mindsOn]);
-  /** A brain or world was chosen (by the user, the address, or the automatic start). */
-  const chosen = useRef(params.has('brain'));
   const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
   const reporter = useReporter({
@@ -239,7 +232,6 @@ export function App() {
     sim.setSignals(next.pheromones, next.antSignals, next.colonySignal);
   };
   const rebuild = (kind = brain, b = loaded) => {
-    chosen.current = true;
     setSelected(null);
     sim.init(setup(kind, b));
     sim.setSignals(signals.pheromones, signals.antSignals, signals.colonySignal);
@@ -251,14 +243,6 @@ export function App() {
     setBrain('neural');
     rebuild('neural', b);
   };
-  // Start with ants that know the basics: untrained ones cannot forage, so their colony starves.
-  // The saved pretrained brain is used, or one is trained now (a few seconds). Skipped once a
-  // brain or world has been chosen, or with ?brain= in the address.
-  useEffect(() => {
-    if (chosen.current || !sim.info || !training.restored) return;
-    if (training.pretrained) loadBrain(training.pretrained);
-    else if (training.pretrain.status === 'idle') training.startPretrain(seed);
-  }, [sim.info, training.restored, training.pretrained]);
   const setLearn = (on: boolean, rate: number) => {
     setLearnOn(on);
     setLearnRate(rate);
@@ -334,10 +318,15 @@ export function App() {
               />
               {brain === 'neural' && (
                 <p className="text-xs text-muted">
-                  {loaded ? loaded.label : training.pretrain.status === 'running' && !chosen.current ? 'Teaching the ants the basics, a few seconds' : 'Untrained (random weights)'}
+                  {loaded ? loaded.label : 'Untrained (random weights)'}
                   {loaded && (
                     <button className={`${btnLink} mt-0.5 block text-xs`} onClick={() => loadBrain(null)}>
                       Switch to untrained
+                    </button>
+                  )}
+                  {loaded !== COLONY_BRAIN && (
+                    <button className={`${btnLink} mt-0.5 block text-xs`} onClick={() => loadBrain(COLONY_BRAIN)}>
+                      Switch to the evolved colony brain
                     </button>
                   )}
                 </p>
@@ -367,7 +356,6 @@ export function App() {
           </label>
           <button className={`${btn} mt-2 w-full`} onClick={() => sim.removeFraction(removePct / 100)}>Remove {removePct}% now</button>
           <div className="mt-3">
-            <Toggle label="Own decisions" checked={mindsOn} onChange={setMindsOn} hint="Each ant remembers places, weighs its goals and learns from the outcome (network brains only)" />
             <Toggle label="Pheromones" checked={signals.pheromones} onChange={(v) => setSignal('pheromones', v)} />
             <Toggle label="Ant-to-ant signals" checked={signals.antSignals} onChange={(v) => setSignal('antSignals', v)} hint="Spikes carried between ants that touch" />
             <Toggle label="Colony signal" checked={signals.colonySignal} onChange={(v) => setSignal('colonySignal', v)} hint="Average colony activity fed back to every ant" />
@@ -405,7 +393,6 @@ export function App() {
               {(() => {
                 // Say why the nest might look empty: paused, switched off, or ants that cannot dig yet.
                 const untrained = brain === 'neural' && !loaded;
-                const busy = training.pretrain.status === 'running';
                 if (running && !untrained && s?.underground) return null;
                 return (
                   <div className="absolute inset-x-3 top-14 mx-auto max-w-sm rounded-lg border border-line bg-surface/95 p-3 text-[13px] shadow-lg">
@@ -417,21 +404,16 @@ export function App() {
                         {untrained && (
                           <p className="mb-2 text-muted">
                             The ants have untrained brains (random weights), so few find the entrance and those that do barely dig. With
-                            pretrained brains they walk in, dig, and carry soil up to the surface.
+                            the evolved colony brain they dig, carry soil up, and feed the queen and larvae.
                           </p>
                         )}
                         <div className="flex flex-wrap gap-1.5">
                           {!running && <button className={btnPrimary} onClick={() => sim.play()}>Play</button>}
-                          {untrained &&
-                            (training.pretrained ? (
-                              <button className={running ? btnPrimary : btn} onClick={() => { loadBrain(training.pretrained); sim.play(); }}>
-                                Use pretrained brain
-                              </button>
-                            ) : (
-                              <button className={running ? btnPrimary : btn} disabled={busy} onClick={() => training.startPretrain(seed)}>
-                                {busy ? 'Pretraining...' : 'Pretrain (a few seconds)'}
-                              </button>
-                            ))}
+                          {untrained && (
+                            <button className={running ? btnPrimary : btn} onClick={() => { loadBrain(COLONY_BRAIN); sim.play(); }}>
+                              Use the evolved colony brain
+                            </button>
+                          )}
                         </div>
                       </>
                     )}

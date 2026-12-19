@@ -11,6 +11,7 @@ import {
 import wasmUrl from '../engine/cortex_engine.wasm?url';
 import type { FromLearnWorker, ToLearnWorker } from '../workers/learnProtocol';
 import * as store from './store';
+import colonyBrain from '../engine/colonyBrain.json';
 
 /** A trained colony brain kept for the sandbox, evolution and comparisons. */
 export interface BrainRecord {
@@ -119,6 +120,13 @@ class Pool {
   }
 }
 
+/** The brain ants start with: evolved by engine/examples/evolve_nest.rs from one that had only
+ *  learned to forage. The file holds its genes and how it was made. */
+export const COLONY_BRAIN: BrainRecord = colonyBrain;
+
+/** Room in the nest while evolving and comparing, as in the sandbox. */
+const NEST_ROOM = 40;
+
 export interface EvolutionSettings {
   world: WorldConfig;
   seed: number;
@@ -150,6 +158,8 @@ export interface CompareRow {
   name: string;
   scores: number[];
   delivered: number[];
+  /** Workers raised in each world. */
+  born: number[];
 }
 
 export interface CompareState {
@@ -185,8 +195,6 @@ export function useTraining() {
     report: null,
   });
   const [pretrained, setPretrained] = useState<BrainRecord | null>(null);
-  /** Saved brains have been looked up (found or not). */
-  const [restored, setRestored] = useState(false);
   const [evolved, setEvolved] = useState<BrainRecord | null>(null);
   const [evolution, setEvolution] = useState<EvolutionState>({
     status: 'idle',
@@ -222,7 +230,7 @@ export function useTraining() {
         setPretrained(v.brain);
         setPretrain({ status: 'done', report: v.report });
       }
-    }).finally(() => setRestored(true));
+    });
     store.load<BrainRecord>(EVOLVED_KEY).then((v) => v && setEvolved(v));
     store.load<SavedEvolution>(EVOLUTION_KEY).then((v) => v && setSavedEvolution(v));
     return () => {
@@ -351,6 +359,7 @@ export function useTraining() {
         crossover: 0.5,
         learnInLife: s.learnInLife,
         lamarckian: false,
+        nestRoom: NEST_ROOM,
       };
       const evo = e.createEvolution(cfg, s.base.genome);
       evoRef.current = evo;
@@ -442,8 +451,10 @@ export function useTraining() {
         crossover: 0,
         learnInLife: false,
         lamarckian: false,
+        nestRoom: NEST_ROOM,
       };
       const brains: { name: string; genome: ArrayLike<number> }[] = [{ name: 'untrained (random weights)', genome: e.untrainedGenome(opts.seed) }];
+      brains.push({ name: COLONY_BRAIN.label, genome: COLONY_BRAIN.genome });
       if (pretrained) brains.push({ name: 'supervised (pretrained)', genome: pretrained.genome });
       if (evolved) brains.push({ name: evolved.label, genome: evolved.genome });
       // The sandbox brain, unless it is one of the above unchanged (e.g. loaded but not learning).
@@ -454,7 +465,7 @@ export function useTraining() {
       const rows = await Promise.all(
         brains.map(async (b) => {
           const rs = await Promise.all(seeds.map((s) => p.evaluate(cfg, b.genome, s)));
-          return { name: b.name, scores: rs.map((r) => r.fitness), delivered: rs.map((r) => r.foodDelivered) };
+          return { name: b.name, scores: rs.map((r) => r.fitness), delivered: rs.map((r) => r.foodDelivered), born: rs.map((r) => r.workersBorn) };
         }),
       );
       setCompare({
@@ -473,7 +484,6 @@ export function useTraining() {
     startPretrain,
     cancelPretrain,
     pretrained,
-    restored,
     evolved,
     evolution,
     savedEvolution,

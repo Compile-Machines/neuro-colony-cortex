@@ -30,6 +30,8 @@ function describe(e: UndergroundFrame['events'][number], ground: number): string
       return `Ant ${e.ant} fed a larva`;
     case UgEvent.TookFood:
       return `Ant ${e.ant} took food from the store`;
+    case UgEvent.LeftFood:
+      return `Ant ${e.ant} put food down at depth ${depth}`;
     case UgEvent.Hatched:
       return `A new worker hatched: ant ${e.ant}`;
     default:
@@ -70,8 +72,8 @@ function QueenSection({ q }: { q: NonNullable<UndergroundFrame['queen']> }) {
       <p className="mt-1 text-xs text-muted">
         She lays at most one egg every {secs(q.rules.layEvery)}. After her founding reserve, each egg costs {q.rules.eggCost} food.{' '}
         {q.needsCare
-          ? `An ant has to carry it to her from the store at the entrance, and each larva needs ${q.rules.larvaMeals} meals or it starves. No ant is assigned to this: each one underground decides for itself.`
-          : 'Own decisions are off, so no ant can choose to nurse: food goes to her straight from the store.'}{' '}
+          ? `She eats only what ants put down beside her, and each larva needs ${q.rules.larvaMeals} meals or it starves. Ants can smell hunger along the tunnels; nothing in the program tells them to help. Colonies that did raised more young, and passed that on.`
+          : 'Food goes to her straight from the store.'}{' '}
         Egg {secs(q.rules.stages[0])}, larva {secs(q.rules.stages[1])},
         pupa {secs(q.rules.stages[2])}, then a new worker with the colony's founding brain and its own small differences. Her
         rules are written, not learned.

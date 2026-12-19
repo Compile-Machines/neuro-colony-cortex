@@ -1,6 +1,6 @@
 //! The ant brain: a small recurrent neural network, written from scratch.
 //!
-//!   13 inputs -> 12 hidden neurons with short-term memory -> 6 outputs
+//!   18 inputs -> 12 hidden neurons with short-term memory -> 6 outputs
 //!
 //! Each hidden neuron keeps part of its previous value (a leaky memory):
 //!   h = (1 - tau) * h_prev + tau * tanh(W_in . x + W_rec . h_prev + b)
@@ -17,7 +17,7 @@
 //! both sides walks straight on average: there is no built-in turn bias, and
 //! steering has to come from what the ant senses (or from neural noise).
 
-use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OUTPUTS};
+use crate::ants::{Ants, N_HIDDEN, N_INPUTS, N_OLD_INPUTS, N_OUTPUTS};
 use std::sync::OnceLock;
 
 use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
@@ -55,6 +55,7 @@ pub const EXPANDED_LEN: usize = B_OUT + N_OUTPUTS;
 const MIRROR_IN: [(usize, f32); N_INPUTS] = [
     (2, 1.0), (1, 1.0), (0, 1.0), (3, 1.0), (4, -1.0), (5, 1.0), (6, 1.0),
     (7, 1.0), (8, 1.0), (9, 1.0), (10, 1.0), (11, 1.0), (12, 1.0),
+    (13, -1.0), (14, 1.0), (15, 1.0), (16, 1.0), (17, 1.0),
 ];
 
 #[inline]
@@ -118,6 +119,23 @@ pub fn fold(expanded_grad: &[f32], genome_grad: &mut [f32]) {
     }
 }
 
+/// Genes of a brain saved before the nest senses existed.
+pub const OLD_GENOME_LEN: usize = GENOME_LEN - HALF * (N_INPUTS - N_OLD_INPUTS);
+
+/// Brings an older brain up to date: the same weights, not yet connected to the nest senses.
+pub fn upgrade(g: Vec<f32>) -> Vec<f32> {
+    if g.len() != OLD_GENOME_LEN {
+        return g;
+    }
+    let mut n = Vec::with_capacity(GENOME_LEN);
+    for j in 0..HALF {
+        n.extend_from_slice(&g[j * N_OLD_INPUTS..(j + 1) * N_OLD_INPUTS]);
+        n.extend([0.0; N_INPUTS - N_OLD_INPUTS]);
+    }
+    n.extend_from_slice(&g[HALF * N_OLD_INPUTS..]);
+    n
+}
+
 /// Genes that learning may change (everything except the colony-neuron settings).
 pub const LEARNABLE: usize = COLONY;
 
@@ -160,6 +178,7 @@ impl Brain {
     }
 
     pub fn from_genome(genome: Vec<f32>) -> Option<Self> {
+        let genome = upgrade(genome);
         if genome.len() != GENOME_LEN || !genome.iter().all(|v| v.is_finite()) {
             return None;
         }

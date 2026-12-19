@@ -79,8 +79,9 @@ pub struct Simulation {
     pub underground: Option<crate::underground::Underground>,
     /// The queen in the nest's founding chamber; lives while the underground nest is open.
     pub queen: Option<crate::queen::Queen>,
-    /// Each ant's own memory, goals and decisions (off by default; see mind.rs).
-    pub minds: Option<crate::mind::Minds>,
+    /// The queen and larvae live only on food that ants put down beside them (off: the simpler
+    /// model for baselines, where eggs are paid from the store and larvae grow by themselves).
+    pub care: bool,
 }
 
 impl Simulation {
@@ -126,7 +127,7 @@ impl Simulation {
             stats: [0.0; STAT_FIELDS.len()],
             underground: None,
             queen: None,
-            minds: None,
+            care: false,
         }
     }
 
@@ -146,32 +147,17 @@ impl Simulation {
         }
         sense_all(&self.world, &mut self.ants, &self.occupancy);
         if let Some(u) = &mut self.underground {
-            u.settling = self.minds.is_some();
-            u.sense(&mut self.ants);
+            u.settling = self.care;
+            u.sense(&mut self.ants, self.queen.as_ref().filter(|_| self.care));
         }
         // One decision pass for the whole colony, above and below ground, each ant with its own brain.
         ctrl.compute(&mut self.ants, &mut self.rng);
-        if let Some(m) = &mut self.minds {
-            m.decide(&self.world, &mut self.ants, self.colony.ant_signals);
-            if let (Some(u), Some(q)) = (&mut self.underground, &self.queen) {
-                let how = m.choice;
-                m.nest.decide(u, q, &mut self.ants, how);
-            }
-        } else if let Some(u) = &mut self.underground {
-            u.fetch.clear();
-        }
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
         if let Some(u) = &mut self.underground {
-            u.act(&mut self.ants);
+            u.act(&mut self.ants, self.queen.as_mut().filter(|_| self.care));
             u.exchange(&self.world, &mut self.ants, &mut self.queen);
         }
         ctrl.learn(&self.ants);
-        if let Some(m) = &mut self.minds {
-            m.learn(&self.ants);
-            if let (Some(u), Some(q)) = (&mut self.underground, &mut self.queen) {
-                m.nest.learn(u, q, &mut self.ants);
-            }
-        }
         self.queen_step();
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
         if !self.pheromones_enabled {
@@ -222,7 +208,9 @@ impl Simulation {
         let (Some(q), Some(u)) = (&mut self.queen, &mut self.underground) else { return };
         let laid = q.stats.eggs_laid;
         let below = (0..self.ants.count).filter(|&a| self.ants.underground[a] != 0 && self.ants.alive[a] != 0).count();
-        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count, u.capacity.saturating_sub(below), self.minds.is_some());
+        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count, u.capacity.saturating_sub(below), self.care);
+        self.metrics.workers_born = q.stats.workers_born as u32;
+        self.metrics.meals_eaten = (q.stats.queen_meals + q.stats.larva_meals) as u32;
         if q.stats.eggs_laid > laid {
             let p = q.brood.last().map_or([0.0; 3], |b| b.pos);
             u.events.push(crate::underground::Event {

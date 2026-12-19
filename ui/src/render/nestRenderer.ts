@@ -247,6 +247,12 @@ export class NestRenderer {
       ctx.fill();
     }
 
+    ctx.fillStyle = LOAD_COLORS[2];
+    for (let i = 0; i + 2 < f.food.length; i += 3) {
+      ctx.beginPath();
+      ctx.arc(ox + (f.food[i] + 0.5) * s, oy + (f.food[i + 1] + f.ground + 0.7) * s, Math.max(1.5, s * 0.22), 0, Math.PI * 2);
+      ctx.fill();
+    }
     this.drawQueen(f, ox, oy, s, dpr);
     for (let a = 0; a < f.workers; a++) this.drawAnt(f, a, ox, oy, s);
     if (sel >= 0) {

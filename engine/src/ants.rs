@@ -8,7 +8,7 @@ use crate::rng::Rng;
 use crate::world::World;
 
 /// What each ant senses, normalised to roughly -1..1.
-pub const INPUT_NAMES: [&str; 13] = [
+pub const INPUT_NAMES: [&str; 18] = [
     "pheromone left",
     "pheromone center",
     "pheromone right",
@@ -22,7 +22,15 @@ pub const INPUT_NAMES: [&str; 13] = [
     "material nearby",
     "wall height ahead",
     "colony signal",
+    // Only felt inside the nest (0 on the surface); see underground.rs.
+    "hunger smell (side)",
+    "hunger smell (ahead)",
+    "hunger smell (strength)",
+    "food within reach",
+    "food in jaws (nest)",
 ];
+/// Inputs that existed before the nest senses were added (older saved brains have only these).
+pub const N_OLD_INPUTS: usize = 13;
 pub const N_INPUTS: usize = INPUT_NAMES.len();
 
 /// What each ant decides. Turn is -1..1, the rest 0..1; actions fire above 0.5.
@@ -55,7 +63,7 @@ pub struct Ants {
     /// Colony signal fed back to each ant (set by the colony brain each tick).
     pub colony_signal: Vec<f32>,
     /// What happened to each ant this tick (bit flags from `event`): what rewards are computed from.
-    pub events: Vec<u8>,
+    pub events: Vec<u16>,
     /// 1 while the ant is down in the nest. Its body is then in `Underground` and surface
     /// sensing, acting and contacts skip it; its brain and memory are the same.
     pub underground: Vec<u8>,
@@ -63,18 +71,20 @@ pub struct Ants {
 
 /// Things an ant can run into or do in one tick. Lessons attach rewards to these.
 pub mod event {
-    pub const FOOD_PICKED: u8 = 1;
-    pub const FOOD_DELIVERED: u8 = 2;
-    pub const MATERIAL_PICKED: u8 = 4;
-    pub const MATERIAL_DROPPED: u8 = 8;
-    pub const MATERIAL_PUSHED: u8 = 16;
-    pub const BLOCKED: u8 = 32;
-    pub const IN_WATER: u8 = 64;
+    pub const FOOD_PICKED: u16 = 1;
+    pub const FOOD_DELIVERED: u16 = 2;
+    pub const MATERIAL_PICKED: u16 = 4;
+    pub const MATERIAL_DROPPED: u16 = 8;
+    pub const MATERIAL_PUSHED: u16 = 16;
+    pub const BLOCKED: u16 = 32;
+    pub const IN_WATER: u16 = 64;
     /// Food put down anywhere except the nest.
-    pub const FOOD_DROPPED: u8 = 128;
-    pub const COUNT: usize = 8;
+    pub const FOOD_DROPPED: u16 = 128;
+    /// Food it put down was eaten on the spot by a hungry nestmate (queen or larva).
+    pub const FED_NESTMATE: u16 = 256;
+    pub const COUNT: usize = 9;
     pub const NAMES: [&str; COUNT] = [
-        "foodPicked", "foodDelivered", "materialPicked", "materialDropped", "materialPushed", "blocked", "inWater", "foodDropped",
+        "foodPicked", "foodDelivered", "materialPicked", "materialDropped", "materialPushed", "blocked", "inWater", "foodDropped", "fedNestmate",
     ];
 }
 
@@ -93,6 +103,9 @@ pub struct Metrics {
     pub blocked_moves: u32,
     /// Ant-ticks spent standing in water.
     pub wading: u32,
+    /// Meals the queen and larvae ate, and workers raised, with the nest open.
+    pub meals_eaten: u32,
+    pub workers_born: u32,
     pub water_sourced: f64,
     pub water_drained: f64,
     pub water_evaporated: f64,
@@ -248,6 +261,7 @@ pub fn sense_all(w: &World, ants: &mut Ants, occ: &[u16]) {
         };
 
         inp[12] = ants.colony_signal[a];
+        inp[N_OLD_INPUTS..].fill(0.0);
     }
 }
 
@@ -259,7 +273,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
         if !ants.on_surface(a) {
             continue;
         }
-        let mut ev = 0u8;
+        let mut ev = 0u16;
         let o = &ants.outputs[a * N_OUTPUTS..(a + 1) * N_OUTPUTS];
         let (turn, speed) = (o[out::TURN].clamp(-1.0, 1.0), o[out::SPEED].clamp(0.0, 1.0));
         let (ph, pick, drop, push) = (o[out::PHEROMONE], o[out::PICK_UP], o[out::DROP], o[out::PUSH]);

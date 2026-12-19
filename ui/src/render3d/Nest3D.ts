@@ -77,6 +77,7 @@ export class Nest3D {
   private gait: THREE.InstancedBufferAttribute;
   private pellets: THREE.InstancedMesh;
   private loose: THREE.InstancedMesh;
+  private food: THREE.InstancedMesh;
   /** The queen (one instance of the ant model, larger) and her brood. */
   private queen: THREE.InstancedMesh;
   private brood: THREE.InstancedMesh;
@@ -102,16 +103,17 @@ export class Nest3D {
     this.pellets.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_WORKERS * 3), 3);
     this.loose = new THREE.InstancedMesh(crumbGeometry(), crumbMat, MAX_LOOSE);
     this.loose.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_LOOSE * 3), 3);
+    this.food = new THREE.InstancedMesh(crumbGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.7, color: LOAD_COLORS[2] }), MAX_LOOSE);
     const qGeo = createAntGeometry();
     qGeo.setAttribute('aGait', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
     this.queen = new THREE.InstancedMesh(qGeo, createAntMaterial(), 1);
     this.brood = new THREE.InstancedMesh(new THREE.SphereGeometry(0.1, 10, 8), new THREE.MeshStandardMaterial({ roughness: 0.55 }), MAX_WORKERS);
     this.brood.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_WORKERS * 3), 3);
-    for (const m of [this.workers, this.pellets, this.loose, this.queen, this.brood]) {
+    for (const m of [this.workers, this.pellets, this.loose, this.food, this.queen, this.brood]) {
       m.count = 0;
       m.frustumCulled = false;
     }
-    this.group.add(this.workers, this.pellets, this.loose, this.queen, this.brood, this.lamp);
+    this.group.add(this.workers, this.pellets, this.loose, this.food, this.queen, this.brood, this.lamp);
     this.lamp.visible = false;
     this.group.visible = false;
   }
@@ -178,6 +180,7 @@ export class Nest3D {
       this.buildTunnels(u);
       this.updateLoose(u);
     }
+    this.updateFood(u);
     this.updateWorkers(u);
     this.updateQueen(u);
   }
@@ -432,6 +435,28 @@ export class Nest3D {
     this.loose.count = n;
     this.loose.instanceMatrix.needsUpdate = true;
     if (this.loose.instanceColor) this.loose.instanceColor.needsUpdate = true;
+  }
+
+  /** Food that ants put down in the tunnels, lying on the floor. */
+  private updateFood(u: UndergroundFrame): void {
+    const t = this.tmp, W = u.width;
+    const n = Math.min(MAX_LOOSE, u.food.length / 3);
+    for (let i = 0; i < n; i++) {
+      const [x, y, z] = [u.food[i * 3], u.food[i * 3 + 1], u.food[i * 3 + 2]];
+      const r = (j: number) => (grain(x * 13 + z * 7 + y * 3 + i * 17 + j) + 1) / 2;
+      const px = x + 0.15 + r(1) * 0.7, pz = z + 0.15 + r(2) * 0.7;
+      let floor = y + 1, best = 1.3;
+      for (const h of this.floors.get(Math.floor(pz) * W + Math.floor(px)) ?? []) {
+        if (Math.abs(h - (y + 1)) < best) [best, floor] = [Math.abs(h - (y + 1)), h];
+      }
+      this.world(u, px, floor - 0.1, pz, t.position);
+      t.rotation.set(r(3) * 6, r(4) * 6, r(5) * 6);
+      t.scale.setScalar(0.9 + r(6) * 0.4);
+      t.updateMatrix();
+      this.food.setMatrixAt(i, t.matrix);
+    }
+    this.food.count = n;
+    this.food.instanceMatrix.needsUpdate = true;
   }
 
   private updateWorkers(u: UndergroundFrame): void {

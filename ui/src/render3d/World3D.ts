@@ -24,7 +24,7 @@ const JOB_RGB = JOB_COLORS.map((c) => new THREE.Color(c));
 const REWARD_RGB = new THREE.Color(0x4ade80);
 const PENALTY_RGB = new THREE.Color(0xf87171);
 const FLASH_MS = 600;
-const EV_GOOD = AntEvent.FoodPicked | AntEvent.FoodDelivered;
+const EV_GOOD = AntEvent.FoodPicked | AntEvent.FoodDelivered | AntEvent.FedNestmate;
 const EV_BAD = AntEvent.FoodDropped;
 
 /** Deterministic per-cell jitter so objects don't all face the same way. */

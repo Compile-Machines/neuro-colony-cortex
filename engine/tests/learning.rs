@@ -58,7 +58,11 @@ fn live(genome: &[f32], learn: bool, seed: u32, ticks: u32, tail: u32) -> (u32, 
 
 #[test]
 fn personal_learning_during_life_does_not_harm_a_pretrained_colony() {
-    let (pre, _) = pretrained();
+    // The schooling the app uses. (The shorter one of the other tests can leave a poor forager, and
+    // learning during life makes poor foragers worse: it refines skills, it does not create them.)
+    let mut p = Pretrainer::new(PretrainConfig::default(), Brain::from_genome(untrained()).unwrap());
+    while !p.step() {}
+    let pre = p.brain.genome().to_vec();
     let (mut fixed, mut learned, mut picks_fixed, mut picks_learned) = (0, 0, 0, 0);
     for seed in [201, 202] {
         let (d, p) = live(&pre, false, seed, 6000, 2400);

@@ -32,6 +32,8 @@ pub struct Rewards {
     pub blocked: f32,
     pub in_water: f32,
     pub food_dropped: f32,
+    /// A hungry queen or larva ate food this ant put down.
+    pub fed_nestmate: f32,
 }
 
 impl Default for Rewards {
@@ -54,6 +56,7 @@ impl Rewards {
             // Cancels the pick-up reward, so dropping food and picking it up again earns nothing
             // (without this, learning finds that loophole and farms it).
             food_dropped: -1.0,
+            fed_nestmate: 5.0,
         }
     }
 
@@ -68,12 +71,13 @@ impl Rewards {
             self.blocked,
             self.in_water,
             self.food_dropped,
+            self.fed_nestmate,
         ]
     }
 
     /// Reward for one ant's events this tick.
     #[inline]
-    pub fn score(w: &[f32; event::COUNT], ev: u8) -> f32 {
+    pub fn score(w: &[f32; event::COUNT], ev: u16) -> f32 {
         let mut r = 0.0;
         for (i, &wi) in w.iter().enumerate() {
             if ev & (1 << i) != 0 {

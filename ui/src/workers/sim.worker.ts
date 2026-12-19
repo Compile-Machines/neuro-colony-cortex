@@ -126,11 +126,10 @@ function sendFrame(): void {
     fired: sim.u8(Field.ColonyFired).slice(),
     linkPairs: links.pairs.slice(),
     linkData: links.data.slice(),
-    antEvents: sim.u8(Field.AntEvents).slice(),
+    antEvents: sim.antEvents(),
     learning: sim.learningStats(),
     underground: sim.underground(wantGrids()),
     antBrain: watchedAnt !== null && watchedAnt < sim.antCount ? sim.antBrain(watchedAnt) : null,
-    antMind: watchedAnt !== null && watchedAnt < sim.antCount ? sim.antMind(watchedAnt) : null,
     stats,
     waterInPerSec: inRate,
     waterOutPerSec: outRate,
@@ -180,7 +179,6 @@ function start(): void {
   if (!timer) timer = setTimeout(loop, 0);
 }
 
-let mindsOn = false;
 
 // Messages that arrive before the engine has loaded wait here.
 const queue: ToSimWorker[] = [];
@@ -208,7 +206,7 @@ function handle(m: ToSimWorker): void {
         brainLabel: m.run.brainLabel,
       });
       if (learningOn) sim.setLearning(true, learningRate);
-      if (mindsOn) sim.setMinds(true, m.run.seed);
+      sim.setCare(true);
       nestSeed = m.run.seed;
       sim.setUnderground(nestSeed, nestWorkers);
       resetGrids();
@@ -262,11 +260,6 @@ function handle(m: ToSimWorker): void {
       learningOn = m.on;
       learningRate = m.rate;
       sim?.setLearning(m.on, m.rate);
-      if (!running) sendFrame();
-      break;
-    case 'minds':
-      mindsOn = m.on;
-      sim?.setMinds(m.on, nestSeed);
       if (!running) sendFrame();
       break;
     case 'getGenome':

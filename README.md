@@ -36,7 +36,7 @@ shared with the desktop app.
 - **World (left of centre):** 3D or flat map. Drag to orbit, scroll to zoom. Click an ant to
   select it; "Follow ant" gives a chase camera.
 - **Colony brain (right of centre):** every ant is a cluster of its 32 real neurons
-  (13 senses blue, 12 memory violet, 6 actions gold, 1 colony neuron in its job colour).
+  (18 senses blue, 12 memory violet, 6 actions gold, 1 colony neuron in its job colour).
   Clusters sit where their ants are (a topographic map), so ants that meet are neighbours and
   the links between them are short. Brightness is the real value; a pulse runs along a link
   only when the engine reports a spike crossing it. Click a cluster to select that ant.
@@ -82,15 +82,17 @@ founding brain plus its own small differences (not what older ants learned). Up 
 Her rules are written, not learned. With the nest closed there is no queen and no growth, so
 training and comparisons are unaffected. Tests: `engine/tests/queen.rs`.
 
-**Caring for the colony** (`engine/src/care.rs`, with "Own decisions" on): food only helps once an
-ant carries it from the store to the queen or a larva. An unfed queen stops laying; an unfed larva
-stops growing and starves after 3 minutes. Each ant underground chooses for itself: feed the queen,
-feed the larvae, carry loose soil out, or follow its instinct, and learns from the result. The
-goals and rewards are designed by hand. On 12 worlds never trained on, pretrained colonies raised
-about 56 workers in 20 simulated minutes; choosing the same goals at random raised about 55, so
-learning which to choose has shown no clear benefit yet. Most untrained colonies cannot forage
-and starve, so the app starts with pretrained ants (`?brain=neural` starts untrained).
-Tests: `engine/tests/care.rs`; comparison: `cargo run --release --example care_eval -- 6 12000 200 900`.
+**Caring for the colony**: food only helps once it lies beside a hungry queen or larva, who then
+eats it. An unfed queen stops laying; an unfed larva stops growing and starves after 3 minutes.
+Ants get senses (the smell of hunger along the tunnels, food within reach, food in their jaws) and
+a body that can pick up and put down. No rule tells them to nurse and nothing steers them: it was
+found by evolution, scored by meals eaten and workers raised (`evolve.rs`), starting from brains
+that had only learned to forage. On 12 worlds never trained on (200 ants, 20 simulated
+minutes), evolved colonies raised 63 workers on average; with the foraging-only brain 0.1, untrained 0.
+The app starts with that brain (`ui/src/engine/colonyBrain.json`; `?brain=neural` starts untrained).
+Designed by hand: the body, the senses, the queen's rules, and what counts as reward.
+Make a new one: `cargo run --release --example evolve_nest -- out.json 100 40 2 4000 100 1`. Check it:
+`cargo run --release --example care_eval -- out.json 12 12000 200 900 40`. Tests: `engine/tests/care.rs`.
 
 ## Following and inspecting one ant
 
@@ -103,7 +105,7 @@ Map and Nest), and follows it down into the cutaway when it goes underground. Es
 
 ## Machine learning (all from scratch, no ML libraries)
 
-The ant brain is a small recurrent network (13 senses, 12 memory neurons in mirrored
+The ant brain is a small recurrent network (18 senses, 12 memory neurons in mirrored
 left/right halves, 6 actions). Every ant has its own copy: at birth, the founding brain plus
 small random differences (`brain::individual`), so no two ants are wired alike. (32 memory
 neurons were measured and not kept: 2.5 to 3 times slower and worse at imitation for the same
@@ -134,29 +136,6 @@ off. The tests in `engine/tests/learning.rs` check, on unseen worlds: pretrained
 untrained, personal learning during life does not harm a pretrained colony, evolution improves
 on its start. With the Lamarckian option, the learned weights an individual passes on are those of its colony's best ant.
 Nothing in the demonstrator or rewards knows about walls or dams: building has to be learned.
-
-## Own decisions (`engine/src/mind.rs`)
-
-Above the network, which handles reflexes every tick, each ant has its own mind that works over
-seconds. It remembers up to three food places, picks one of four goals (follow instinct, go to
-remembered food, explore, back away from trouble), thinks again when something goes wrong, and
-learns from the outcome what each goal is worth. Ants that touch can pass on a food place. The
-goals are designed by hand; the preferences start at zero and are learned. The inspector shows
-the choice, what the ant expected and how it turned out. "Own decisions" switches it off.
-
-Measured with a pretrained brain, 150 ants, 10 simulated minutes, 8 worlds used for neither
-training nor tuning (`cargo run --release --example mind_eval -- 8 6000 150 20000`). Food
-delivered compared with the network alone:
-
-| World | Learned choices | Random choices (control) |
-| --- | --- | --- |
-| Foraging, nest open | +23% | +14% |
-| Foraging, nest closed | +12% | +12% |
-| Stream, nest open | +18% | +20% |
-| Stream, nest closed | +11% | +11% |
-
-So memory and exploring bring most of the gain; learned choosing adds to it only in the first
-case. This models decision making; it is not evidence that the ants feel or are aware.
 
 ## Colony reports (local AI)
 
@@ -191,7 +170,7 @@ still appear. Nothing leaves the machine.
   - `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data `WorldConfig` (+ presets)
   - `water.rs` height-field water: flows downhill, walls stop it, material slows it, gaps leak
   - `field.rs` trail pheromone and food scent: spread and evaporate
-  - `ants.rs` senses (13 inputs) and actions (6 outputs); `controller.rs` decides outputs
+  - `ants.rs` senses (18 inputs) and actions (6 outputs); `controller.rs` decides outputs
   - `brain.rs` recurrent ant network (12 memory neurons) from a flat genome
   - `colony.rs` colony brain: each ant is a spiking neuron; encounters make temporary links
   - `edit.rs` sandbox edits (paint, erase, remove ants)

@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { JOB_NAMES } from '../engine/constants';
-import { GOAL_NAMES, NEST_GOAL_NAMES, type AntMind, type EngineInfo, type NestMind } from '../engine/engine';
+import type { EngineInfo } from '../engine/engine';
 import { JOB_COLORS } from '../render/worldRenderer';
 import { btnLink } from './controls';
 import type { LiveFrame } from '../workers/protocol';
@@ -23,69 +23,6 @@ function Spark({ values, signed, color }: { values: number[]; signed: boolean; c
       {signed && <line x1={0} x2={W} y1={H / 2} y2={H / 2} className="stroke-line" strokeWidth={1} />}
       <polyline points={pts} fill="none" stroke={color} strokeWidth={1.2} />
     </svg>
-  );
-}
-
-
-/** The goals an ant weighed, what it expects from each, and how its last choice turned out. */
-function Options({ names, m }: { names: string[]; m: Pick<NestMind, 'goal' | 'value' | 'tried' | 'possible' | 'surprise' | 'decisions'> }) {
-  return (
-    <>
-      <table className="w-full tabular-nums">
-        <thead>
-          <tr className="text-left text-muted">
-            <th className="font-normal">In this situation</th>
-            <th className="text-right font-normal">expects</th>
-            <th className="text-right font-normal">tried</th>
-          </tr>
-        </thead>
-        <tbody>
-          {names.map((n, g) => (
-            <tr key={n} className={g === m.goal ? 'font-medium text-ink' : 'text-muted'}>
-              <td>{n}</td>
-              <td className="text-right">{m.possible[g] ? m.value[g].toFixed(2) : '-'}</td>
-              <td className="text-right">{m.tried[g]}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="text-muted">
-        {m.decisions} decisions so far. The last one turned out {Math.abs(m.surprise) < 0.05 ? 'as expected' : `${m.surprise > 0 ? 'better' : 'worse'} than expected (${m.surprise.toFixed(2)})`}.
-      </p>
-    </>
-  );
-}
-
-/** What an ant inside the nest decided to do for the colony. */
-function NestMindView({ m }: { m: NestMind }) {
-  const knew =
-    m.situation === 8
-      ? ['it held soil']
-      : [m.situation & 4 ? 'the queen was hungry' : '', m.situation & 2 ? 'larvae were hungry' : '', m.situation & 1 ? 'loose soil lay near' : ''].filter(Boolean);
-  return (
-    <section className="space-y-1 rounded-md bg-sunken p-2 text-xs">
-      <h3 className="font-medium text-ink">In the nest, decided to {NEST_GOAL_NAMES[m.goal]}</h3>
-      <p className="text-muted">When it decided: {knew.length ? knew.join(', ') : 'nobody it could smell was hungry, no loose soil near'}.</p>
-      <Options names={NEST_GOAL_NAMES} m={m} />
-    </section>
-  );
-}
-
-/** What the ant is trying to do, what it expects from each goal, and what it remembers. */
-function MindView({ m }: { m: AntMind }) {
-  const trust = ['knows no food place', 'remembers a doubtful food place', 'remembers a reliable food place'][Math.floor(m.situation / 4)];
-  const around = [m.situation & 2 ? 'on a trail' : 'off the trail', ...(m.situation & 1 ? ['just had trouble'] : [])];
-  return (
-    <section className="space-y-1 rounded-md bg-sunken p-2 text-xs">
-      <h3 className="font-medium text-ink">Decided to {GOAL_NAMES[m.goal]}</h3>
-      <p className="text-muted">When it decided: {[trust, ...around].join(', ')}.</p>
-      <Options names={GOAL_NAMES} m={m} />
-      {m.places.map((p, i) => (
-        <p key={i} className="text-muted">
-          Food at {p.x.toFixed(0)}, {p.y.toFixed(0)}: {(p.trust * 100).toFixed(0)}% trusted, {p.toldBy === null ? 'found it itself' : `told by ant ${p.toldBy}`}
-        </p>
-      ))}
-    </section>
   );
 }
 
@@ -148,10 +85,12 @@ export function Inspector({ frame, ant, info, onClear }: { frame: LiveFrame | nu
         Colony neuron charge <span className="text-ink tabular-nums">{frame.potential[ant].toFixed(2)}</span>
         {frame.fired[ant] ? <span className="ml-2 rounded bg-accent-soft px-1.5 py-px text-accent">fired</span> : null}
       </div>
-      {frame.antMind?.ant === ant && (frame.underground?.below[ant] && frame.antMind.nest ? <NestMindView m={frame.antMind.nest} /> : <MindView m={frame.antMind} />)}
+      <p className="rounded-md bg-sunken p-2 text-xs text-muted">
+        Everything this ant does comes out of the {nI + nH + nO} neurons below. It has no list of goals and no script to follow.
+      </p>
       <h3 className="pt-1 text-xs font-medium text-ink">Senses (inputs)</h3>
       {info.inputNames.map((n, k) => (
-        <Bar key={n} label={n} value={frame.antInputs[ant * nI + k]} signed={k === 4 || k === 5 || k === 7} color="var(--color-data-sense)" history={past(k)} />
+        <Bar key={n} label={n} value={frame.antInputs[ant * nI + k]} signed={k === 4 || k === 5 || k === 7 || k === 13 || k === 14} color="var(--color-data-sense)" history={past(k)} />
       ))}
       <h3 className="pt-1 text-xs font-medium text-ink">Memory (left and right halves)</h3>
       {Array.from({ length: nH }, (_, k) => (

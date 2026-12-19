@@ -3,7 +3,7 @@ import type { WorldConfig } from '../engine/engine';
 import type { LiveFrame } from '../workers/protocol';
 import { btn, btnPrimary, Panel, Row, Segmented, Toggle } from './controls';
 import { LineChart } from './LineChart';
-import type { BrainRecord, useTraining } from './useTraining';
+import { COLONY_BRAIN, type BrainRecord, type useTraining } from './useTraining';
 
 type Training = ReturnType<typeof useTraining>;
 
@@ -18,6 +18,7 @@ const REWARD_TABLE: [string, string][] = [
   ['pick up food', '+1'],
   ['deliver food to the nest', '+5'],
   ['drop food outside the nest', '-1'],
+  ['put food down where a hungry queen or larva eats it', '+5'],
   ['pick up building material', '-0.1'],
   ['stand in water (per tick)', '-0.01'],
   ['bump into something (per tick)', '-0.005'],
@@ -100,7 +101,7 @@ export function LearningPanel({
     }
   }, [tick, l?.on, l?.totalReward]);
 
-  const [evoBase, setEvoBase] = useState<'pretrained' | 'sandbox' | 'random'>('pretrained');
+  const [evoBase, setEvoBase] = useState<'colony' | 'pretrained' | 'sandbox' | 'random'>('colony');
   const [pop, setPop] = useState('32');
   const [worlds, setWorlds] = useState('2');
   const [life, setLife] = useState('1500');
@@ -115,6 +116,7 @@ export function LearningPanel({
   const startEvo = async () => {
     if (!world) return;
     let base: { label: string; genome: number[] | null } = { label: 'random brains', genome: null };
+    if (evoBase === 'colony') base = { label: COLONY_BRAIN.label, genome: COLONY_BRAIN.genome };
     if (evoBase === 'pretrained' && t.pretrained) base = { label: 'pretrained brain', genome: t.pretrained.genome };
     if (evoBase === 'sandbox') {
       const b = await sandboxBrain();
@@ -240,8 +242,8 @@ export function LearningPanel({
 
         <Step n={3} title="Evolution: over generations">
           <p className="text-xs text-muted">
-            A population of colony brains, each tested in the same seeded training worlds and scored by the lesson's rewards. Best ones
-            survive; the rest come from crossover and mutation. Runs on {t.workers || 'several'} background workers.
+            A population of colony brains, each tested in the same seeded training worlds and scored by the lesson's
+            rewards and by how many young they raise. Best ones survive; the rest come from crossover and mutation. Runs on {t.workers || 'several'} background workers.
           </p>
           {evo.status === 'idle' && !t.savedEvolution && (
             <div className="mt-3 space-y-3">
@@ -253,6 +255,7 @@ export function LearningPanel({
                   value={evoBase}
                   onChange={setEvoBase}
                   options={[
+                    { value: 'colony', label: 'Colony', title: COLONY_BRAIN.detail },
                     { value: 'pretrained', label: 'Pretrained', title: t.pretrained ? '' : 'Pretrain first, or it starts from random' },
                     { value: 'sandbox', label: 'Sandbox brain', title: 'The brain running in the sandbox now, including anything it learned' },
                     { value: 'random', label: 'Random' },

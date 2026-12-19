@@ -4,7 +4,6 @@
 
 pub mod ants;
 pub mod brain;
-pub mod care;
 pub mod colony;
 pub mod constants;
 pub mod controller;
@@ -15,7 +14,6 @@ pub mod ffi_learn;
 pub mod field;
 pub mod instinct;
 pub mod learning;
-pub mod mind;
 pub mod queen;
 pub mod rng;
 pub mod sim;

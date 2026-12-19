@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ants::Metrics;
-use crate::brain::{Brain, GENOME_LEN, NeuralController};
+use crate::brain::{Brain, GENOME_LEN, NeuralController, upgrade};
 use crate::learning::{OnlineLearner, Rewards, RlParams};
 use crate::rng::{Rng, derive_seed};
 use crate::sim::{ControllerKind, SimSetup, Simulation};
@@ -40,7 +40,15 @@ pub struct EvolveConfig {
     pub learn_in_life: bool,
     pub lamarckian: bool,
     pub rl: RlParams,
+    /// Room in the nest (0 = nest closed). Open, the queen and larvae live only on food ants
+    /// bring them, and a colony is also scored by how well it raised its young.
+    pub nest_room: usize,
 }
+
+/// Score of one worker raised to adulthood, and of one meal eaten by the queen or a larva.
+/// This is the colony's reproduction: what natural selection acts on. Nothing says how.
+pub const BORN: f64 = 10.0;
+pub const MEAL: f64 = 2.0;
 
 impl Default for EvolveConfig {
     fn default() -> Self {
@@ -59,6 +67,7 @@ impl Default for EvolveConfig {
             learn_in_life: false,
             lamarckian: false,
             rl: RlParams::default(),
+            nest_room: 0,
         }
     }
 }
@@ -73,6 +82,10 @@ pub struct EvalResult {
     pub food_picked_up: u32,
     pub material_picked_up: u32,
     pub blocked_moves: u32,
+    #[serde(default)]
+    pub meals_eaten: u32,
+    #[serde(default)]
+    pub workers_born: u32,
     /// Genome after learning during life (only when learning was on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learned: Option<Vec<f32>>,
@@ -87,7 +100,9 @@ pub fn score(m: &Metrics, r: &Rewards, ants: usize) -> f64 {
         + f64::from(m.material_pushed) * f64::from(r.material_pushed)
         + f64::from(m.blocked_moves) * f64::from(r.blocked)
         + f64::from(m.wading) * f64::from(r.in_water)
-        + f64::from(m.food_dropped) * f64::from(r.food_dropped);
+        + f64::from(m.food_dropped) * f64::from(r.food_dropped)
+        + f64::from(m.meals_eaten) * MEAL
+        + f64::from(m.workers_born) * BORN;
     s * 100.0 / ants.max(1) as f64
 }
 
@@ -109,6 +124,10 @@ pub fn evaluate(cfg: &EvolveConfig, genome: &[f32], world_seed: u32) -> EvalResu
             nc.learner = Some(OnlineLearner::new(n, cfg.rewards, cfg.rl));
         }
     }
+    if cfg.nest_room > 0 {
+        sim.set_underground(world_seed, cfg.nest_room);
+        sim.care = true;
+    }
     sim.run(cfg.ticks);
     let m = sim.metrics;
     // Learned genes: those of the ant whose own experience earned the most.
@@ -123,6 +142,8 @@ pub fn evaluate(cfg: &EvolveConfig, genome: &[f32], world_seed: u32) -> EvalResu
         food_picked_up: m.food_picked_up,
         material_picked_up: m.material_picked_up,
         blocked_moves: m.blocked_moves,
+        meals_eaten: m.meals_eaten,
+        workers_born: m.workers_born,
         learned,
     }
 }
@@ -170,6 +191,7 @@ impl Evolution {
     /// are mutated copies. Without a base, every individual is a fresh random brain.
     pub fn new(cfg: EvolveConfig, base: Option<Vec<f32>>) -> Self {
         let mut rng = Rng::new(derive_seed(cfg.seed, &[30]));
+        let base = base.map(upgrade);
         let p = cfg.population.max(2);
         let population: Vec<Vec<f32>> = match &base {
             Some(b) if b.len() == GENOME_LEN => (0..p)
@@ -302,7 +324,9 @@ impl Evolution {
         }
     }
 
-    pub fn restore(s: Snapshot) -> Option<Self> {
+    pub fn restore(mut s: Snapshot) -> Option<Self> {
+        s.population = s.population.into_iter().map(upgrade).collect();
+        s.best = upgrade(s.best);
         let ok = !s.population.is_empty() && s.population.iter().chain([&s.best]).all(|g| g.len() == GENOME_LEN && g.iter().all(|v| v.is_finite()));
         ok.then(|| Self {
             cfg: s.cfg,

@@ -1,53 +1,85 @@
-//! Life in the nest: ants with minds decide to fetch food for the queen and larvae, which depend
-//! on it; loose soil lies on floors; every piece of food is accounted for.
-use cortex_engine::care::{HOLDING, goal};
+//! Life in the nest: the queen and larvae live on food that ants put down beside them. The engine
+//! gives senses and physics only; these tests check those, not any scripted nursing.
+use cortex_engine::ants::{N_INPUTS, N_OUTPUTS, out};
+use cortex_engine::brain::{Brain, GENOME_LEN, OLD_GENOME_LEN, upgrade};
 use cortex_engine::constants::carry;
-use cortex_engine::learning::Rewards;
-use cortex_engine::mind::Minds;
-use cortex_engine::queen::{FOUNDING_RESERVE, Queen, STAGES, STARVE};
+use cortex_engine::queen::{Queen, STAGES, STARVE};
+use cortex_engine::rng::Rng;
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
 use cortex_engine::underground::{CELLS, L, W};
 use cortex_engine::worldgen::WorldConfig;
 
-/// The demonstrator forages well, so the store fills; the nest decisions are each ant's own.
 fn colony(kind: ControllerKind) -> Simulation {
     let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 150, seed: 5, pheromones_enabled: true, controller: kind, genome: None, brain_label: None };
     let mut s = Simulation::new(&setup);
     s.set_underground(5, 60);
-    s.minds = Some(Minds::new(5, Rewards::foraging()));
+    s.care = true;
     s
 }
 
 #[test]
-fn ants_feed_the_queen_and_larvae_and_the_colony_grows() {
+fn food_and_soil_are_never_lost_or_made() {
     let mut s = colony(ControllerKind::Instinct);
-    for t in 1..=9000u32 {
+    for t in 1..=6000u32 {
         s.step();
-        if t % 500 == 0 {
+        if t % 250 == 0 {
             let q = &s.queen.as_ref().unwrap().stats;
+            let u = s.underground.as_ref().unwrap();
             let held = (0..s.ants.count).filter(|&a| s.ants.underground[a] != 0 && s.ants.carrying[a] == carry::FOOD).count() as u64;
-            assert_eq!(q.food_used, held + q.queen_meals + q.larva_meals, "tick {t}: food taken is carried or eaten");
+            assert_eq!(q.food_used, held + u.food.len() as u64 + q.queen_meals + q.larva_meals, "tick {t}: food is held, lying or eaten");
+            assert_eq!(q.food_used + q.food_store, u64::from(s.metrics.food_delivered), "tick {t}");
+            let (loose, held, surface) = u.soil_accounted(&s.world, &s.ants);
+            assert_eq!(loose + held + surface, u.stats.pellets_dug);
         }
     }
-    let q = &s.queen.as_ref().unwrap().stats;
-    println!("15 min: {q:?}");
-    let m = &s.minds.as_ref().unwrap().nest.ants;
-    let tried = |g: usize| m.iter().map(|m| m.tried.iter().map(|t| t[g]).sum::<u32>()).sum::<u32>();
-    println!("decisions: instinct {}, queen {}, larvae {}, soil {}", tried(goal::INSTINCT), tried(goal::QUEEN), tried(goal::LARVAE), tried(goal::SOIL));
-    let u = s.underground.as_ref().unwrap();
-    let (loose, held, surface) = u.soil_accounted(&s.world, &s.ants);
-    println!("soil: {loose} loose, {held} held, {surface} on the surface, {} dug", u.stats.pellets_dug);
-    assert_eq!(loose + held + surface, u.stats.pellets_dug);
-    assert!(q.queen_meals > 5 && q.larva_meals > 5, "{q:?}");
-    assert!(q.eggs_laid > FOUNDING_RESERVE, "she lays past her reserve only because ants feed her");
-    assert!(q.workers_born > 3, "{q:?}");
-    // Carrying soil out works, so ants that tried it expect something from it.
-    let (mut sum, mut n) = (0.0, 0);
-    for m in m.iter().filter(|m| m.tried[HOLDING][goal::SOIL] > 0) {
-        (sum, n) = (sum + m.value[HOLDING][goal::SOIL], n + 1);
+    assert!(s.queen.as_ref().unwrap().stats.food_used > 0);
+}
+
+#[test]
+fn the_hungry_eat_what_is_put_down_beside_them() {
+    let mut s = colony(ControllerKind::Random);
+    s.run(500); // the first egg (tick 150) is a hungry larva by now
+    let q = s.queen.as_mut().unwrap();
+    let larva = q.brood.iter().find(|b| b.hungry()).expect("a hungry larva").pos;
+    let before = q.stats.larva_meals;
+    assert!(q.eat([larva[0], larva[1], larva[2] + 1.0]).is_some());
+    assert_eq!(q.stats.larva_meals, before + 1);
+    assert!(q.eat([5.0, 60.0, 5.0]).is_none(), "food far away feeds nobody");
+}
+
+#[test]
+fn ants_smell_hunger_and_only_while_someone_is_hungry() {
+    let mut s = colony(ControllerKind::Instinct);
+    s.run(600);
+    let below: Vec<usize> = (0..s.ants.count).filter(|&a| s.ants.underground[a] != 0).collect();
+    let smell = |s: &Simulation, a: usize| s.ants.inputs[a * N_INPUTS + 15];
+    assert!(below.iter().any(|&a| smell(&s, a) > 0.0));
+    assert!((0..s.ants.count).filter(|&a| s.ants.on_surface(a)).all(|a| smell(&s, a) == 0.0));
+    let (u, q) = (s.underground.as_mut().unwrap(), s.queen.as_mut().unwrap());
+    while let Some(i) = q.hungry_larva([0.0; 3]) {
+        q.feed_larva(i);
     }
-    println!("carrying soil out: {n} ants expect {:.2} on average", sum / n as f32);
-    assert!(n > 10 && sum / n as f32 > 1.0);
+    assert!(!q.hungry());
+    u.sense(&mut s.ants, Some(q));
+    assert!(below.iter().all(|&a| smell(&s, a) == 0.0));
+}
+
+#[test]
+fn nothing_but_the_network_moves_an_ant_in_the_nest() {
+    // Same outputs, hungry brood or not: the body does the same thing.
+    let walk = |care: bool| {
+        let mut s = colony(ControllerKind::Random);
+        s.run(800);
+        s.care = care;
+        let (u, q) = (s.underground.as_mut().unwrap(), s.queen.as_mut().unwrap());
+        s.ants.outputs.fill(0.0);
+        for a in 0..s.ants.count {
+            s.ants.outputs[a * N_OUTPUTS + out::SPEED] = 1.0;
+        }
+        u.act(&mut s.ants, care.then_some(q));
+        u.pos.clone()
+    };
+    assert_eq!(walk(true), walk(false));
 }
 
 #[test]
@@ -62,23 +94,13 @@ fn unfed_larvae_stop_growing_and_starve() {
     assert_eq!(grow(true).0, 0);
     assert!(grow(true).1 > 0);
     assert!(grow(false).0 > 0);
-    let mut q = Queen::new(40.0, 10.6, 40.0, 0, 0);
-    for t in 1..=2500 {
-        q.step(t, 0, 100, 40, true);
-        while let Some(i) = q.hungry_larva([0.0; 3]) {
-            q.feed_larva(i);
-        }
-    }
-    assert!(q.stats.workers_born > 0, "fed larvae grow up");
 }
 
 #[test]
 fn loose_soil_lies_on_the_floor() {
-    let mut s = colony(ControllerKind::Instinct);
-    s.minds.as_mut().unwrap().choice = cortex_engine::mind::Choice::Random; // leaves more soil about
+    let mut s = colony(ControllerKind::Neural);
     s.run(3000);
     let u = s.underground.as_ref().unwrap();
-    assert!(u.loose.iter().any(|&n| n > 0));
     for c in 0..CELLS - W * L {
         if u.loose[c] > 0 && u.soil[c + W * L] == 0 {
             assert!(u.loose[c + W * L] >= 6, "pellets hang in the air at cell {c}");
@@ -87,11 +109,21 @@ fn loose_soil_lies_on_the_floor() {
 }
 
 #[test]
-fn nest_decisions_repeat_exactly() {
+fn runs_with_care_repeat_exactly() {
     let run = || {
         let mut s = colony(ControllerKind::Neural);
         s.run(2500);
-        (s.state_hash(), s.minds.as_ref().unwrap().hash(), s.underground.as_ref().unwrap().hash())
+        (s.state_hash(), s.underground.as_ref().unwrap().hash())
     };
     assert_eq!(run(), run());
+}
+
+#[test]
+fn older_saved_brains_still_work() {
+    let new = Brain::random(&mut Rng::new(9));
+    let old: Vec<f32> = new.genome()[..OLD_GENOME_LEN].to_vec();
+    let up = upgrade(old.clone());
+    assert_eq!(up.len(), GENOME_LEN);
+    assert_eq!(up[up.len() - 20..], old[old.len() - 20..]);
+    assert!(Brain::from_genome(old).is_some());
 }

@@ -3,10 +3,10 @@
 //!
 //! - Eggs are paid for with food: each costs `EGG_COST` pieces. She starts with a founding
 //!   reserve, as a real founding queen lives on her own body reserves until workers forage.
-//! - When ants have minds (care.rs), food only counts once an ant has carried it from the store
-//!   at the entrance to her. Larvae must be fed too (`LARVA_MEALS`): a hungry larva stops growing
+//! - With care on (`Simulation::care`), food only counts once an ant has put it down within her
+//!   reach: hungry, she eats it, and so do larvae. Nothing leads ants to do that. Larvae must be fed too (`LARVA_MEALS`): a hungry larva stops growing
 //!   and in the end starves. So the colony grows only as well as its ants forage AND care.
-//! - Without minds nobody can decide to nurse, so eggs are paid straight from the store and
+//! - With care off, eggs are paid straight from the store and
 //!   larvae grow by themselves (the simpler model used for baselines).
 //! - She lays at most one egg every `LAY_EVERY` ticks, and never past `MAX_ANTS` ants plus brood.
 //! - A new worker is born with the colony's founding brain plus its own small differences
@@ -29,6 +29,8 @@ pub const STAGES: [u64; 3] = [300, 450, 300];
 pub const LARVA_MEALS: u32 = 3;
 /// A larva left hungry this long dies (3 simulated minutes).
 pub const STARVE: u32 = 1800;
+/// How far the queen and larvae reach for food lying near them (cells).
+pub const REACH: f32 = 2.0;
 /// The queen asks for food while she holds less than this.
 pub const QUEEN_FULL: u64 = 2 * EGG_COST;
 pub const STAGE_NAMES: [&str; 3] = ["egg", "larva", "pupa"];
@@ -119,7 +121,7 @@ impl Queen {
 
     /// One tick. `food_delivered` is the colony's running total; `room` is how many more ants
     /// fit underground now (a pupa waits to hatch while the nest is full).
-    /// `care`: ants have minds, so queen and larvae depend on being fed by them. Returns where each
+    /// `care`: queen and larvae depend on food that ants bring them. Returns where each
     /// worker that hatched this tick should appear (the caller adds the ants).
     pub fn step(&mut self, tick: u64, food_delivered: u64, colony: usize, room: usize, care: bool) -> Vec<[f32; 3]> {
         let delivered = food_delivered.saturating_sub(self.food_base);
@@ -201,6 +203,20 @@ impl Queen {
     pub fn hungry_larva(&self, p: [f32; 3]) -> Option<usize> {
         let d = |i: usize| (0..3).map(|k| (self.brood[i].pos[k] - p[k]).powi(2)).sum::<f32>();
         (0..self.brood.len()).filter(|&i| self.brood[i].hungry()).min_by(|&i, &j| d(i).total_cmp(&d(j)))
+    }
+
+    /// Food lies at `p`: whoever is hungry within reach eats it (the nearest larva, else the
+    /// queen). Returns what happened, for the log.
+    pub fn eat(&mut self, p: [f32; 3]) -> Option<u8> {
+        let near = |t: [f32; 3]| (0..3).map(|k| (t[k] - p[k]).powi(2)).sum::<f32>() < REACH * REACH;
+        if let Some(i) = self.hungry_larva(p).filter(|&i| near(self.brood[i].pos)) {
+            self.feed_larva(i);
+            return Some(crate::underground::log::FED_LARVA);
+        }
+        (self.hungry() && near(self.pos)).then(|| {
+            self.feed_queen();
+            crate::underground::log::FED_QUEEN
+        })
     }
 
     pub fn feed_queen(&mut self) {
