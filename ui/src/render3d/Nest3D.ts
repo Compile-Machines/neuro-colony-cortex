@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { UG_ROCK, type UndergroundFrame } from '../engine/engine';
-import { BROOD_COLORS } from '../render/nestRenderer';
+import { BROOD_COLORS, LOAD_COLORS } from '../render/nestRenderer';
 import { createAntGeometry, createAntMaterial } from './antModel';
 
 /** World units per underground cell. */
@@ -41,6 +41,19 @@ function grain(i: number): number {
   return ((h & 0xffff) / 0xffff) * 2 - 1;
 }
 
+/** A crumb of soil: a small lump, uneven like a real pellet, not a regular solid. */
+function crumbGeometry(): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(0.075, 9, 7);
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i) / 0.075, y = p.getY(i) / 0.075, z = p.getZ(i) / 0.075;
+    const k = 1 + 0.16 * Math.sin(x * 3.1 + z * 2.3) + 0.12 * Math.sin(y * 4.7 + x * 2.9 + 1) + 0.1 * Math.sin(z * 5.3 - y * 3.7);
+    p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.8, p.getZ(i) * k);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
 /**
  * The nest in 3D, in place under the entrance, drawn from the engine's 3D soil grid.
  *
@@ -74,6 +87,8 @@ export class Nest3D {
   private at = { x: 0, z: 0, ground: 0 };
   private on = false;
   private lastFrame: UndergroundFrame | null = null;
+  /** Heights (cells down) of the drawn floor in each column, so loose soil lies on it. */
+  private floors = new Map<number, number[]>();
 
   constructor() {
     const geo = createAntGeometry();
@@ -81,9 +96,12 @@ export class Nest3D {
     this.gait.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aGait', this.gait);
     this.workers = new THREE.InstancedMesh(geo, createAntMaterial(), MAX_WORKERS);
-    const pelletMat = new THREE.MeshStandardMaterial({ color: 0xb08860, roughness: 1, flatShading: true });
-    this.pellets = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.09, 0), pelletMat, MAX_WORKERS);
-    this.loose = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.1, 0), pelletMat, MAX_LOOSE);
+    // White here: each crumb is coloured on its own (soil by depth, or food).
+    const crumbMat = new THREE.MeshStandardMaterial({ roughness: 1 });
+    this.pellets = new THREE.InstancedMesh(crumbGeometry(), crumbMat, MAX_WORKERS);
+    this.pellets.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_WORKERS * 3), 3);
+    this.loose = new THREE.InstancedMesh(crumbGeometry(), crumbMat, MAX_LOOSE);
+    this.loose.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_LOOSE * 3), 3);
     const qGeo = createAntGeometry();
     qGeo.setAttribute('aGait', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
     this.queen = new THREE.InstancedMesh(qGeo, createAntMaterial(), 1);
@@ -292,14 +310,15 @@ export class Nest3D {
               cube[ci(x - u2[0], y - u2[1], z - u2[2])],
             ];
             if (c.some((v) => v < 0)) continue;
-            // Face toward the open sample: flip when its winding faces the soil.
-            const p = (i: number) => new THREE.Vector3(vx[c[i] * 3], vx[c[i] * 3 + 1], vx[c[i] * 3 + 2]);
-            const nrm = new THREE.Vector3().crossVectors(p(1).sub(p(0)), p(2).sub(p(0)));
+            // The corners run the same way round every edge of one axis (against the axis for y),
+            // so the winding follows from the axis alone. Measuring each quad's own normal fails
+            // on twisted quads, which then face the wrong way and leave holes in the walls.
+            const along = a === 1 ? -1 : 1;
             const toOpen = here ? -1 : 1;
             // This runs in cell space, where y is depth (down); drawing flips y to up, a mirror
             // that reverses every winding. So the face is wound toward the SOIL here, and ends up
             // toward the open side once drawn.
-            const flip = nrm.x * dx * toOpen + nrm.y * dy * toOpen + nrm.z * dz * toOpen > 0;
+            const flip = along * toOpen > 0;
             if (flip) idx.push(c[0], c[2], c[1], c[0], c[3], c[2]);
             else idx.push(c[0], c[1], c[2], c[0], c[2], c[3]);
             for (let i = 0; i < 4; i++) link(c[i], c[(i + 1) % 4]);
@@ -368,28 +387,51 @@ export class Nest3D {
       col[v * 3 + 1] = c[1] * k;
       col[v * 3 + 2] = c[2] * k;
     }
+    this.floors.clear();
+    for (let v = 0; v < pos.length / 3; v++) {
+      if (nrm.getY(v) < 0.35) continue;
+      const key = Math.floor(cur[v * 3 + 2]) * W + Math.floor(cur[v * 3]);
+      const at = this.floors.get(key);
+      if (at) at.push(cur[v * 3 + 1]);
+      else this.floors.set(key, [cur[v * 3 + 1]]);
+    }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     this.tunnels = new THREE.Mesh(g, this.mat);
     this.group.add(this.tunnels);
   }
 
+  /** Loose soil: crumbs heaped on the tunnel floor, each with its own size, turn and shade. */
   private updateLoose(u: UndergroundFrame): void {
-    const loose = u.block!.loose, t = this.tmp, v = new THREE.Vector3();
-    const { width: W, length: L } = u;
+    const { soil, loose } = u.block!, t = this.tmp, c = new THREE.Color();
+    const { width: W, length: L, depth: D } = u;
     let n = 0;
     for (let i = 0; i < loose.length && n < MAX_LOOSE; i++) {
+      if (!loose[i]) continue;
+      const x = i % W, z = Math.floor(i / W) % L;
+      let y = Math.floor(i / (W * L));
+      // Soil dropped from a wall ends up on the floor below.
+      while (y + 1 < D && soil[((y + 1) * L + z) * W + x] === 0) y++;
       for (let k = 0; k < loose[i] && n < MAX_LOOSE; k++) {
-        const x = i % W, z = Math.floor(i / W) % L, y = Math.floor(i / (W * L));
-        this.world(u, x + 0.25 + ((k * 0.37) % 0.5), y + 0.8, z + 0.25 + ((k * 0.61) % 0.5), v);
-        t.position.copy(v);
-        t.rotation.set(k, i % 7, 0);
-        t.scale.setScalar(1);
+        const r = (j: number) => (grain(i * 31 + k * 7 + j) + 1) / 2;
+        const px = x + 0.1 + r(1) * 0.8, pz = z + 0.1 + r(2) * 0.8;
+        // The drawn floor is smoothed, so use its height here rather than the cell's edge.
+        let floor = y + 1, best = 1.3;
+        for (const h of this.floors.get(Math.floor(pz) * W + Math.floor(px)) ?? []) {
+          if (Math.abs(h - (y + 1)) < best) [best, floor] = [Math.abs(h - (y + 1)), h];
+        }
+        // The first few lie on the floor, half sunk; more pile on top.
+        this.world(u, px, floor - 0.06 - Math.floor(k / 3) * 0.16, pz, t.position);
+        t.rotation.set(r(3) * 6, r(4) * 6, r(5) * 6);
+        t.scale.setScalar(0.65 + r(6) * 0.6);
         t.updateMatrix();
-        this.loose.setMatrixAt(n++, t.matrix);
+        this.loose.setMatrixAt(n, t.matrix);
+        const s = soilAt(y), shade = 1.1 + r(7) * 0.45;
+        this.loose.setColorAt(n++, c.setRGB(s[0] * shade, s[1] * shade, s[2] * shade));
       }
     }
     this.loose.count = n;
     this.loose.instanceMatrix.needsUpdate = true;
+    if (this.loose.instanceColor) this.loose.instanceColor.needsUpdate = true;
   }
 
   private updateWorkers(u: UndergroundFrame): void {
@@ -397,6 +439,7 @@ export class Nest3D {
     const gait = this.gait.array as Float32Array;
     const p = new THREE.Vector3(), F = new THREE.Vector3(), U = new THREE.Vector3(), R = new THREE.Vector3();
     const S = new THREE.Vector3(0.55, 0.55, 0.55);
+    const load = LOAD_COLORS.map((v) => new THREE.Color(v || '#000000'));
     let carried = 0;
     for (let a = 0; a < n; a++) {
       this.world(u, u.antPos[a * 3], u.antPos[a * 3 + 1], u.antPos[a * 3 + 2], p);
@@ -419,13 +462,15 @@ export class Nest3D {
       this.workers.setMatrixAt(a, this.m4);
       if (u.antCarry[a]) {
         this.m4.makeTranslation(p.x + F.x * 0.32 + U.x * 0.08, p.y + F.y * 0.32 + U.y * 0.08, p.z + F.z * 0.32 + U.z * 0.08);
-        this.pellets.setMatrixAt(carried++, this.m4);
+        this.pellets.setMatrixAt(carried, this.m4);
+        this.pellets.setColorAt(carried++, load[u.antCarry[a]]);
       }
     }
     this.workers.count = n;
     this.pellets.count = carried;
     this.workers.instanceMatrix.needsUpdate = true;
     this.pellets.instanceMatrix.needsUpdate = true;
+    if (this.pellets.instanceColor) this.pellets.instanceColor.needsUpdate = true;
     this.gait.needsUpdate = true;
   }
 

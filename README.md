@@ -72,7 +72,7 @@ soil. "Spectator" (3D view) is a free camera that flies through soil, like a gam
 spectator mode: W A S D to fly, Space and Shift for up and down, Ctrl for faster, click (or
 drag) to look with the mouse, scroll to change speed, Escape to leave. Tunnel walls face into
 their tunnels, so from inside the soil the near walls fall away and the tunnels around the
-camera show; a lamp travels with the camera, and the surface is hidden while it is underground. Simplified: soil does not cave in, one entrance, food is stored at the surface.
+camera show; a lamp travels with the camera, and the surface is hidden while it is underground. Simplified: soil does not cave in, one entrance, the food store is at the entrance.
 
 **The queen** (`engine/src/queen.rs`) lives in the founding chamber while the nest is open.
 She lays at most one egg every 15 simulated seconds: the first 8 from her founding reserve,
@@ -81,6 +81,16 @@ Egg 30 s, larva 45 s, pupa 30 s, then a new worker joins the colony underground 
 founding brain plus its own small differences (not what older ants learned). Up to 1000 ants.
 Her rules are written, not learned. With the nest closed there is no queen and no growth, so
 training and comparisons are unaffected. Tests: `engine/tests/queen.rs`.
+
+**Caring for the colony** (`engine/src/care.rs`, with "Own decisions" on): food only helps once an
+ant carries it from the store to the queen or a larva. An unfed queen stops laying; an unfed larva
+stops growing and starves after 3 minutes. Each ant underground chooses for itself: feed the queen,
+feed the larvae, carry loose soil out, or follow its instinct, and learns from the result. The
+goals and rewards are designed by hand. On 12 worlds never trained on, pretrained colonies raised
+about 56 workers in 20 simulated minutes; choosing the same goals at random raised about 55, so
+learning which to choose has shown no clear benefit yet. Most untrained colonies cannot forage
+and starve, so the app starts with pretrained ants (`?brain=neural` starts untrained).
+Tests: `engine/tests/care.rs`; comparison: `cargo run --release --example care_eval -- 6 12000 200 900`.
 
 ## Following and inspecting one ant
 

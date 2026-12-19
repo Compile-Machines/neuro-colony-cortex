@@ -111,4 +111,18 @@ describe('learning in WebAssembly', () => {
     expect(sim.f32(Field.AntX).length).toBe(sim.antCount);
     expect(u.queen!.brood.length % 4).toBe(0);
   });
+
+  it('with minds, the queen and larvae depend on ants, and each ant reports its nest decisions', async () => {
+    const { engine, s } = await setup(5, 100);
+    const sim = engine.createSim({ ...s, world: engine.info.presets.find((p) => p.id === 'foraging')!.config });
+    sim.setUnderground(5, 40);
+    expect(sim.setMinds(true, 5)).toBe(true);
+    sim.step(900);
+    const u = sim.underground(false)!;
+    expect(u.queen!.needsCare).toBe(true);
+    expect(u.activity.length).toBe(u.activityNames.length);
+    expect(u.queen!.stats.larvaeHungry).toBeGreaterThan(0);
+    const m = sim.antMind(u.antIds[0])!;
+    expect(m.nest!.value.length).toBe(m.nest!.possible.length);
+  });
 });

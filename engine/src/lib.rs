@@ -4,6 +4,7 @@
 
 pub mod ants;
 pub mod brain;
+pub mod care;
 pub mod colony;
 pub mod constants;
 pub mod controller;

@@ -24,6 +24,12 @@ function describe(e: UndergroundFrame['events'][number], ground: number): string
       return `Ant ${e.ant} came up empty-handed`;
     case UgEvent.EggLaid:
       return 'The queen laid an egg';
+    case UgEvent.FedQueen:
+      return `Ant ${e.ant} fed the queen`;
+    case UgEvent.FedLarva:
+      return `Ant ${e.ant} fed a larva`;
+    case UgEvent.TookFood:
+      return `Ant ${e.ant} took food from the store`;
     case UgEvent.Hatched:
       return `A new worker hatched: ant ${e.ant}`;
     default:
@@ -53,10 +59,20 @@ function QueenSection({ q }: { q: NonNullable<UndergroundFrame['queen']> }) {
       </div>
       <Row label="Eggs laid, workers born" value={`${st.eggsLaid.toLocaleString()}, ${st.workersBorn.toLocaleString()}`} />
       <Row label="Founding reserve left" value={`${st.reserve} eggs`} />
-      <Row label="Delivered food for eggs" value={`${st.foodStore.toLocaleString()} (${Math.floor(st.foodStore / q.rules.eggCost)} eggs)`} />
+      <Row label="Food in the store" value={st.foodStore.toLocaleString()} />
+      {q.needsCare && (
+        <>
+          <Row label="Meals ants gave the queen" value={`${st.queenMeals.toLocaleString()}${st.queenHungry ? ' (hungry now)' : ''}`} />
+          <Row label="Meals ants gave the larvae" value={`${st.larvaMeals.toLocaleString()}${st.larvaeHungry ? ` (${st.larvaeHungry} hungry now)` : ''}`} />
+          <Row label="Larvae starved" value={st.larvaeStarved.toLocaleString()} />
+        </>
+      )}
       <p className="mt-1 text-xs text-muted">
-        She lays at most one egg every {secs(q.rules.layEvery)}. After her founding reserve, each egg costs {q.rules.eggCost} food the
-        foragers delivered, so the colony grows as fast as it forages. Egg {secs(q.rules.stages[0])}, larva {secs(q.rules.stages[1])},
+        She lays at most one egg every {secs(q.rules.layEvery)}. After her founding reserve, each egg costs {q.rules.eggCost} food.{' '}
+        {q.needsCare
+          ? `An ant has to carry it to her from the store at the entrance, and each larva needs ${q.rules.larvaMeals} meals or it starves. No ant is assigned to this: each one underground decides for itself.`
+          : 'Own decisions are off, so no ant can choose to nurse: food goes to her straight from the store.'}{' '}
+        Egg {secs(q.rules.stages[0])}, larva {secs(q.rules.stages[1])},
         pupa {secs(q.rules.stages[2])}, then a new worker with the colony's founding brain and its own small differences. Her
         rules are written, not learned.
       </p>

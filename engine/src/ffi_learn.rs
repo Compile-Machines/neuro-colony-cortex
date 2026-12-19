@@ -55,9 +55,14 @@ pub unsafe extern "C" fn sim_ant_mind(h: *mut Simulation, ant: u32) -> u32 {
     let s = unsafe { &mut *h };
     let Some(m) = s.minds.as_ref().and_then(|m| m.ants.get(ant as usize)) else { return 0 };
     let value: [f32; crate::mind::N_GOALS] = core::array::from_fn(|g| m.expects(m.situation, g));
+    // Its decisions inside the nest (null until it has been down there).
+    let nest = s.minds.as_ref().and_then(|m| m.nest.ants.get(ant as usize)).filter(|n| n.decisions > 0).map(|n| {
+        serde_json::json!({ "goal": n.goal, "situation": n.situation, "value": n.value[n.situation], "tried": n.tried[n.situation],
+            "possible": crate::care::NestMind::possible(n.situation), "surprise": n.surprise, "decisions": n.decisions })
+    });
     set_out(serde_json::json!({ "ant": ant, "goal": m.goal, "situation": m.situation, "value": value,
         "tried": m.tried[m.situation], "possible": crate::mind::Mind::possible(m.situation),
-        "places": m.places, "surprise": m.surprise, "decisions": m.decisions }).to_string());
+        "places": m.places, "surprise": m.surprise, "decisions": m.decisions, "nest": nest }).to_string());
     1
 }
 
@@ -454,12 +459,14 @@ pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
             "heading": q.heading,
             "stats": q.stats,
             // Flat: x, depth, z, stage (0 egg, 1 larva, 2 pupa) per brood item.
-            "brood": q.brood.iter().flat_map(|b| [b.pos[0], b.pos[1], b.pos[2], f32::from(b.stage(s.tick))]).collect::<Vec<f32>>(),
+            "brood": q.brood.iter().flat_map(|b| [b.pos[0], b.pos[1], b.pos[2], f32::from(b.stage())]).collect::<Vec<f32>>(),
             "stageNames": crate::queen::STAGE_NAMES,
+            "needsCare": s.minds.is_some(),
             "rules": {
                 "layEvery": crate::queen::LAY_EVERY,
                 "eggCost": crate::queen::EGG_COST,
                 "stages": crate::queen::STAGES,
+                "larvaMeals": crate::queen::LARVA_MEALS,
             },
         })),
     });

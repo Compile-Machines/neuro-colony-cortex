@@ -32,8 +32,12 @@ function nestLines(f: LiveFrame | null): string[] {
       `Queen: ${st.eggsLaid} eggs laid and ${st.workersBorn} new workers born so far; brood now ${st.eggs} eggs, ${st.larvae} larvae, ${st.pupae} pupae. Colony size now ${u.colony} ants.`,
       st.reserve > 0
         ? `The queen is still laying from her founding reserve (${st.reserve} eggs left).`
-        : `Her founding reserve is used up: each egg now costs ${q.rules.eggCost} delivered food, and ${st.foodStore} delivered food is waiting (${Math.floor(st.foodStore / q.rules.eggCost)} eggs' worth).`,
+        : `Her founding reserve is used up: each egg now costs ${q.rules.eggCost} food, and ${st.foodStore} food is in the store.`,
     );
+    if (q.needsCare)
+      lines.push(
+        `Ants chose to carry ${st.queenMeals} meals to the queen and ${st.larvaMeals} to larvae so far. Hungry now: ${st.queenHungry ? 'the queen and ' : ''}${st.larvaeHungry} larvae. Larvae starved so far: ${st.larvaeStarved}.`,
+      );
   }
   return lines;
 }
@@ -180,6 +184,8 @@ export function App() {
   useEffect(() => {
     sim.setMinds(mindsOn);
   }, [mindsOn]);
+  /** A brain or world was chosen (by the user, the address, or the automatic start). */
+  const chosen = useRef(params.has('brain'));
   const presetWorld = sim.info?.presets.find((p) => p.id === preset)?.config ?? null;
   const s = sim.stats;
   const reporter = useReporter({
@@ -233,6 +239,7 @@ export function App() {
     sim.setSignals(next.pheromones, next.antSignals, next.colonySignal);
   };
   const rebuild = (kind = brain, b = loaded) => {
+    chosen.current = true;
     setSelected(null);
     sim.init(setup(kind, b));
     sim.setSignals(signals.pheromones, signals.antSignals, signals.colonySignal);
@@ -244,6 +251,14 @@ export function App() {
     setBrain('neural');
     rebuild('neural', b);
   };
+  // Start with ants that know the basics: untrained ones cannot forage, so their colony starves.
+  // The saved pretrained brain is used, or one is trained now (a few seconds). Skipped once a
+  // brain or world has been chosen, or with ?brain= in the address.
+  useEffect(() => {
+    if (chosen.current || !sim.info || !training.restored) return;
+    if (training.pretrained) loadBrain(training.pretrained);
+    else if (training.pretrain.status === 'idle') training.startPretrain(seed);
+  }, [sim.info, training.restored, training.pretrained]);
   const setLearn = (on: boolean, rate: number) => {
     setLearnOn(on);
     setLearnRate(rate);
@@ -319,7 +334,7 @@ export function App() {
               />
               {brain === 'neural' && (
                 <p className="text-xs text-muted">
-                  {loaded ? loaded.label : 'Untrained (random weights)'}
+                  {loaded ? loaded.label : training.pretrain.status === 'running' && !chosen.current ? 'Teaching the ants the basics, a few seconds' : 'Untrained (random weights)'}
                   {loaded && (
                     <button className={`${btnLink} mt-0.5 block text-xs`} onClick={() => loadBrain(null)}>
                       Switch to untrained

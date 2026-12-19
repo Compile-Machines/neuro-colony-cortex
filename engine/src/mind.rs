@@ -206,11 +206,13 @@ pub struct Minds {
     tick: u64,
     /// Times one ant told another about a food place.
     pub told: u64,
+    /// The same ants' decisions inside the nest (care.rs).
+    pub nest: crate::care::NestMinds,
 }
 
 impl Minds {
     pub fn new(seed: u32, rewards: Rewards) -> Self {
-        Self { ants: Vec::new(), choice: Choice::Learned, rng: Rng::new(derive_seed(seed, &[60])), rewards: rewards.weights(), tick: 0, told: 0 }
+        Self { ants: Vec::new(), choice: Choice::Learned, rng: Rng::new(derive_seed(seed, &[60])), rewards: rewards.weights(), tick: 0, told: 0, nest: crate::care::NestMinds::new(seed) }
     }
 
     fn ensure(&mut self, n: usize) {
@@ -325,6 +327,11 @@ impl Minds {
     pub fn hash(&self) -> u32 {
         let mut h: u32 = 0x811c_9dc5;
         let mut eat = |v: u32| h = (h ^ v).wrapping_mul(0x0100_0193);
+        for m in &self.nest.ants {
+            eat(m.goal as u32);
+            eat(m.decisions);
+            m.value.iter().flatten().for_each(|v| eat(v.to_bits()));
+        }
         for m in &self.ants {
             eat(m.goal as u32);
             eat(m.decisions);

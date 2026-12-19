@@ -146,21 +146,31 @@ impl Simulation {
         }
         sense_all(&self.world, &mut self.ants, &self.occupancy);
         if let Some(u) = &mut self.underground {
+            u.settling = self.minds.is_some();
             u.sense(&mut self.ants);
         }
         // One decision pass for the whole colony, above and below ground, each ant with its own brain.
         ctrl.compute(&mut self.ants, &mut self.rng);
         if let Some(m) = &mut self.minds {
             m.decide(&self.world, &mut self.ants, self.colony.ant_signals);
+            if let (Some(u), Some(q)) = (&mut self.underground, &self.queen) {
+                let how = m.choice;
+                m.nest.decide(u, q, &mut self.ants, how);
+            }
+        } else if let Some(u) = &mut self.underground {
+            u.fetch.clear();
         }
         act_all(&mut self.world, &mut self.ants, &mut self.metrics);
         if let Some(u) = &mut self.underground {
             u.act(&mut self.ants);
-            u.exchange(&self.world, &mut self.ants);
+            u.exchange(&self.world, &mut self.ants, &mut self.queen);
         }
         ctrl.learn(&self.ants);
         if let Some(m) = &mut self.minds {
             m.learn(&self.ants);
+            if let (Some(u), Some(q)) = (&mut self.underground, &mut self.queen) {
+                m.nest.learn(u, q, &mut self.ants);
+            }
         }
         self.queen_step();
         // Pheromones off: anything laid is wiped at once, so ants always sense zero.
@@ -189,6 +199,9 @@ impl Simulation {
             for a in 0..self.ants.count {
                 if self.ants.underground[a] != 0 {
                     self.ants.underground[a] = 0;
+                    if self.ants.carrying[a] == crate::constants::carry::FOOD {
+                        self.ants.carrying[a] = crate::constants::carry::NONE; // already counted as delivered
+                    }
                     self.ants.x[a] = hx;
                     self.ants.y[a] = hy;
                 }
@@ -209,7 +222,7 @@ impl Simulation {
         let (Some(q), Some(u)) = (&mut self.queen, &mut self.underground) else { return };
         let laid = q.stats.eggs_laid;
         let below = (0..self.ants.count).filter(|&a| self.ants.underground[a] != 0 && self.ants.alive[a] != 0).count();
-        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count, u.capacity.saturating_sub(below));
+        let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count, u.capacity.saturating_sub(below), self.minds.is_some());
         if q.stats.eggs_laid > laid {
             let p = q.brood.last().map_or([0.0; 3], |b| b.pos);
             u.events.push(crate::underground::Event {

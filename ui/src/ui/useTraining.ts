@@ -185,6 +185,8 @@ export function useTraining() {
     report: null,
   });
   const [pretrained, setPretrained] = useState<BrainRecord | null>(null);
+  /** Saved brains have been looked up (found or not). */
+  const [restored, setRestored] = useState(false);
   const [evolved, setEvolved] = useState<BrainRecord | null>(null);
   const [evolution, setEvolution] = useState<EvolutionState>({
     status: 'idle',
@@ -220,7 +222,7 @@ export function useTraining() {
         setPretrained(v.brain);
         setPretrain({ status: 'done', report: v.report });
       }
-    });
+    }).finally(() => setRestored(true));
     store.load<BrainRecord>(EVOLVED_KEY).then((v) => v && setEvolved(v));
     store.load<SavedEvolution>(EVOLUTION_KEY).then((v) => v && setSavedEvolution(v));
     return () => {
@@ -471,6 +473,7 @@ export function useTraining() {
     startPretrain,
     cancelPretrain,
     pretrained,
+    restored,
     evolved,
     evolution,
     savedEvolution,

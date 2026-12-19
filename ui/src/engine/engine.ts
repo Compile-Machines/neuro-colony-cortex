@@ -189,7 +189,22 @@ export interface AntMind {
   /** Outcome minus expectation at its last finished decision. */
   surprise: number;
   decisions: number;
+  /** Its decisions inside the nest (null until it has been down there). */
+  nest: NestMind | null;
 }
+
+/** What an ant underground decides (engine/src/care.rs). */
+export interface NestMind {
+  goal: number;
+  /** Queen hungry * 4 + larvae hungry * 2 + loose soil near, or 8: holding soil. */
+  situation: number;
+  value: number[];
+  tried: number[];
+  possible: boolean[];
+  surprise: number;
+  decisions: number;
+}
+export const NEST_GOAL_NAMES = ['follow instinct (dig, explore)', 'feed the queen', 'feed the larvae', 'carry loose soil out'];
 
 export const GOAL_NAMES = ['follow instinct', 'go to remembered food', 'explore new ground', 'back away from trouble'];
 
@@ -208,19 +223,22 @@ export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntPos: 4, A
 /** Soil value of rock (cannot be dug). */
 export const UG_ROCK = 255;
 /** Underground log event kinds (engine/src/underground.rs log). */
-export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5, EggLaid: 6, Hatched: 7 } as const;
+export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5, EggLaid: 6, Hatched: 7, FedQueen: 8, FedLarva: 9, TookFood: 10 } as const;
 
 /** The queen in the founding chamber (engine/src/queen.rs). */
 export interface QueenReport {
   /** x, depth, z in underground cells. */
   pos: [number, number, number];
   heading: number;
-  stats: { eggsLaid: number; workersBorn: number; foodUsed: number; reserve: number; foodStore: number; eggs: number; larvae: number; pupae: number };
+  stats: { eggsLaid: number; workersBorn: number; foodUsed: number; reserve: number; foodStore: number; eggs: number; larvae: number; pupae: number;
+    queenMeals: number; queenHolds: number; queenHungry: boolean; larvaMeals: number; larvaeHungry: number; larvaeStarved: number };
   /** Flat: x, depth, z, stage (0 egg, 1 larva, 2 pupa) per brood item. */
   brood: number[];
   stageNames: string[];
-  /** Ticks between eggs, food per egg, and the egg / larva / pupa stage lengths in ticks. */
-  rules: { layEvery: number; eggCost: number; stages: number[] };
+  /** Ants have minds, so queen and larvae depend on being fed by them. */
+  needsCare: boolean;
+  /** Ticks between eggs, food per egg, meals per larva, and the egg / larva / pupa stage lengths in ticks. */
+  rules: { layEvery: number; eggCost: number; stages: number[]; larvaMeals: number };
 }
 
 export interface UndergroundReport {
@@ -644,8 +662,8 @@ export class Sim {
       antPos: new Float32Array(k * 3),
       antHead: new Float32Array(k * 3),
       antUp: new Float32Array(k * 3),
-      // 1 while holding a soil pellet.
-      antCarry: Uint8Array.from(ids, (a) => (carry[a] === Carry.Soil ? 1 : 0)),
+      // 1 while holding a soil pellet, 2 while holding food.
+      antCarry: Uint8Array.from(ids, (a) => (carry[a] === Carry.Soil ? 1 : carry[a] === Carry.Food ? 2 : 0)),
       antActivity: Uint8Array.from(ids, (a) => act[a]),
     };
     ids.forEach((a, i) => {
