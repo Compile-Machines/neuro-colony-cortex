@@ -145,7 +145,10 @@ export class World3D {
   /** The nest underground, shown as a cutaway through the world at the entrance. */
   private nest3d = new Nest3D();
   private cutaway = false;
-  private clipOn = false;
+  private xrayOn = false;
+  private sky: THREE.Texture | null = null;
+  private underBg = new THREE.Color(0x1b1713);
+  private groundPlane: THREE.Mesh | null = null;
   private savedView: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private scenery = new THREE.Group();
 
@@ -158,9 +161,9 @@ export class World3D {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.85;
-    this.renderer.localClippingEnabled = true;
 
-    this.scene.background = skyTexture();
+    this.sky = skyTexture();
+    this.scene.background = this.sky;
     this.scene.fog = new THREE.Fog(0xdfe8ee, 180, 520);
     this.scene.add(new THREE.HemisphereLight(0xd6e8ff, 0x8a7354, 1.5));
     const sun = new THREE.DirectionalLight(0xfff3e0, 2.6);
@@ -278,15 +281,20 @@ export class World3D {
     }
     tg.setAttribute('color', new THREE.BufferAttribute(this.baseColors.slice(), 3));
     this.terrain = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
+    this.xrayOn = false;
     this.terrain.receiveShadow = true;
     this.staticGroup.add(this.terrain);
 
     // Water surface: same grid, dry vertices sink below the ground.
     const wg = gridGeometry(W, H);
     (wg.attributes.position as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+    // Per-vertex alpha: dry vertices are fully clear (they matter when the ground is see-through).
+    const wc = new THREE.BufferAttribute(new Float32Array(wg.attributes.position.count * 4).fill(1), 4);
+    wc.setUsage(THREE.DynamicDrawUsage);
+    wg.setAttribute('color', wc);
     this.water = new THREE.Mesh(
       wg,
-      new THREE.MeshStandardMaterial({ color: 0x2a7fd6, transparent: true, opacity: 0.78, roughness: 0.12, metalness: 0.15 }),
+      new THREE.MeshStandardMaterial({ color: 0x2a7fd6, transparent: true, opacity: 0.78, roughness: 0.12, metalness: 0.15, vertexColors: true }),
     );
     this.water.receiveShadow = true;
     this.staticGroup.add(this.water);
@@ -364,6 +372,8 @@ export class World3D {
     ground.position.set(W / 2, -0.4, H / 2);
     ground.receiveShadow = true;
     this.scenery.add(ground);
+    this.groundPlane = ground;
+    this.xrayOn = false;
 
     const hillMat = [0x5f9447, 0x4c7f3a, 0x77a85a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6e4b2e, roughness: 1 });
@@ -456,11 +466,15 @@ export class World3D {
     if (layers.water) {
       const wp = this.water.geometry.attributes.position as THREE.BufferAttribute;
       const pa = wp.array as Float32Array;
+      const wa = this.water.geometry.attributes.color as THREE.BufferAttribute;
+      const ca = wa.array as Float32Array;
       for (let i = 0; i < n; i++) {
         const d = f.water[i];
         pa[i * 3 + 1] = d > 0.004 ? this.heights[i] + d * HS + 0.03 : this.heights[i] - 0.25;
+        ca[i * 4 + 3] = d > 0.004 ? 1 : 0;
       }
       wp.needsUpdate = true;
+      wa.needsUpdate = true;
       this.water.geometry.computeVertexNormals();
     }
 
@@ -560,7 +574,8 @@ export class World3D {
       const v = this.nest3d.viewpoint();
       this.camera.position.copy(v.pos);
       this.controls.target.copy(v.target);
-      this.controls.maxPolarAngle = 1.75;
+      // Free to look up at the nest from below the ground.
+      this.controls.maxPolarAngle = Math.PI - 0.05;
     } else {
       this.controls.maxPolarAngle = 1.45;
       if (this.savedView) {
@@ -571,30 +586,29 @@ export class World3D {
     this.controls.update();
   }
 
-  /** Clip everything except the nest cut itself to the far side of the cut (or unclip). */
-  private applyClip(): void {
+  /** "Show nest": the ground turns see-through (X-ray) so the nest under it can be seen, and the
+   *  camera may go below the surface. Only ground surfaces change; everything else stays solid. */
+  private applyXray(): void {
     const on = this.cutaway && !!this.frame?.underground;
-    if (!on && !this.clipOn) return;
-    this.clipOn = on;
-    const planes = on ? [this.nest3d.clip] : [];
-    this.scene.traverse((o) => {
-      if (o.parent === this.nest3d.group) return;
-      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-      if (!m) return;
-      for (const mat of Array.isArray(m) ? m : [m]) {
-        if (mat.clippingPlanes?.length !== planes.length) {
-          mat.clippingPlanes = planes;
-          mat.clipShadows = on;
-          mat.needsUpdate = true;
-        }
-      }
-    });
+    if (on === this.xrayOn) return;
+    this.xrayOn = on;
+    // Seen through the ground, a bright sky would read as holes; underground is dark.
+    this.scene.background = on ? this.underBg : this.sky;
+    if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.set(on ? 0x1b1713 : 0xdfe8ee);
+    for (const m of [this.terrain?.material, this.groundPlane?.material]) {
+      if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+      m.transparent = on;
+      m.opacity = on ? 0.22 : 1;
+      m.depthWrite = !on;
+      m.side = on ? THREE.DoubleSide : THREE.FrontSide;
+      m.needsUpdate = true;
+    }
   }
 
   private loop(): void {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    this.applyClip();
+    this.applyXray();
     this.updateAnts();
     this.updateFollow();
     this.controls.update();
