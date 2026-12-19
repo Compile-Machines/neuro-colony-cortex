@@ -3,7 +3,7 @@
 //! and runs repeat exactly.
 use cortex_engine::constants::{carry, material};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
-use cortex_engine::underground::{GROUND, HEIGHT, ROCK, WIDTH};
+use cortex_engine::underground::ROCK;
 use cortex_engine::worldgen::WorldConfig;
 
 fn sim(kind: ControllerKind, room: usize) -> Simulation {
@@ -86,8 +86,9 @@ fn the_same_ants_go_down_dig_and_bring_soil_up() {
             assert_eq!(s.world.nest[i], 0);
         }
     }
-    let open = (GROUND..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| u.soil[y * WIDTH + x] == 0).count();
+    let open = u.soil.iter().filter(|&&v| v == 0).count();
     assert!(open as u32 == u.stats.open_cells);
+    println!("deepest open cell: {} cells down, {} open cells", u.stats.max_depth, open);
 }
 
 #[test]
