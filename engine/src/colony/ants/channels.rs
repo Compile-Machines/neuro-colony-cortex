@@ -15,7 +15,7 @@ pub const INPUT_NAMES: [&str; 30] = [
     "material nearby",
     "wall height ahead",
     "colony signal",
-    // Only felt inside the nest (0 on the surface); see underground.rs.
+    // Only felt inside the nest (0 on the surface); see colony/underground.
     "hunger smell (side)",
     "hunger smell (ahead)",
     "hunger smell (strength)",
@@ -71,7 +71,7 @@ pub mod out {
 pub const N_MEMORY: usize = 20;
 
 /// Second hidden layer: room for this many association neurons. A brain starts with some of them
-/// and grows the others (see network.rs); the ones it has not grown stay silent.
+/// and grows the others (see brain/network); the ones it has not grown stay silent.
 pub const N_ASSOC: usize = 24;
 /// Hidden neurons per ant brain, both layers.
 pub const N_HIDDEN: usize = N_MEMORY + N_ASSOC;

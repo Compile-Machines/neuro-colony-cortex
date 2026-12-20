@@ -42,7 +42,7 @@ export interface Digest {
   rates: Rates;
 }
 
-// ---- Brain layout (mirrors engine/src/brain/network.rs; checked against EngineInfo before use) ----
+// ---- Brain layout (mirrors engine/src/brain/network/layout.rs; checked against EngineInfo before use) ----
 const { nI: N_IN, nM: N_H, nA: N_A, nO: N_OUT } = BRAIN_LAYOUT;
 const PAIRS = N_A / 2;
 const HALF = N_H / 2;
@@ -57,7 +57,7 @@ const G_A_B = G_A_IN + PAIRS * N_H;
 const G_A_OUT = G_A_B + PAIRS;
 const G_A_GATE = G_A_OUT + PAIRS * N_OUT;
 const GENOME_LEN = G_A_GATE + PAIRS + 4;
-/** Mirror of each input for the right half: [index it swaps with, sign] (network.rs MIRROR_IN). */
+/** Mirror of each input for the right half: [index it swaps with, sign] (layout.rs MIRROR_IN). */
 const SIDE_SENSES = [4, 13]; // directions to one side: their sign flips
 /** Left and right twins among the senses, and what each pair feels. */
 const TWINS: [number, number, string][] = [[0, 2, 'pheromone'], [20, 21, 'obstacle'], [22, 23, 'food smell'], [24, 25, 'ants'], [26, 27, 'material']];
@@ -70,7 +70,7 @@ export function brainLayoutMatches(info: EngineInfo): boolean {
   return info.genomeLength === GENOME_LEN && info.inputNames.length === N_IN && info.outputNames.length === N_OUT && info.memoryCount === N_H && info.assocCount === N_A;
 }
 
-/** Full two-sided input and output weights from a left-half genome (network.rs `ties`). `wout` is all a
+/** Full two-sided input and output weights from a left-half genome (layout.rs `ties`). `wout` is all a
  *  memory neuron does to an action, directly and through the association neurons. */
 export function expand(g: ArrayLike<number>): { win: Float32Array; wout: Float32Array; bout: Float32Array } {
   const win = new Float32Array(N_H * N_IN);

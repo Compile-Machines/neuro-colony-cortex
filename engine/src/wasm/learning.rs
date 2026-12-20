@@ -66,7 +66,7 @@ pub unsafe extern "C" fn sim_genome(h: *mut Simulation) -> *const f32 {
     }
 }
 
-/// Ant `ant`'s own brain: its expanded weights (EXPANDED_LEN f32, the layout in network.rs), or null.
+/// Ant `ant`'s own brain: its expanded weights (EXPANDED_LEN f32, the layout in brain/network/layout.rs), or null.
 ///
 /// # Safety
 /// `h` must be a live simulation. Valid until the next step.

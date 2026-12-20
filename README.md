@@ -55,7 +55,7 @@ Ant brains: "Neural network" (untrained, or a trained brain loaded from Machine 
 ## Nest underground
 
 "Nest" (beside 3D and Map) shows a cross-section of the soil under the entrance; "Show nest" in
-3D cuts the world open there. There is one colony (`engine/src/colony/underground.rs`): the same ants
+3D cuts the world open there. There is one colony (`engine/src/colony/underground/`): the same ants
 that forage walk into the entrance hole at the centre of the nest (if they are not carrying
 food and there is room) and climb back out at the top of the shaft. Underground their senses
 are re-mapped to the soil (soil straight ahead plays the part of food, the entrance plays home),
@@ -88,7 +88,7 @@ training and comparisons are unaffected. Tests: `engine/tests/queen.rs`.
 eats it. An unfed queen stops laying; an unfed larva stops growing and starves after 3 minutes.
 Ants get senses (the smell of hunger along the tunnels, food within reach, food in their jaws) and
 a body that can pick up and put down. No rule tells them to nurse and nothing steers them: it was
-found by evolution, scored by meals eaten and workers raised (`evolve.rs`), starting from brains
+found by evolution, scored by meals eaten and workers raised (`learning/evolve/`), starting from brains
 that had only learned to forage. On 12 worlds never trained on (200 ants, 20 simulated
 minutes), evolved colonies raised 63 workers on average; with the foraging-only brain 0.1, untrained 0.
 The app starts with that brain (`ui/src/engine/colonyBrain.json`; `?brain=neural` starts untrained).
@@ -127,14 +127,14 @@ small random differences (`brain::individual`), so no two ants are wired alike. 
 neurons were measured and not kept: 2.5 to 3 times slower and worse at imitation for the same
 training.) Three kinds of learning:
 
-1. **Supervised pretraining** (`engine/src/learning/supervised.rs`). A demonstrator of general ant
+1. **Supervised pretraining** (`engine/src/learning/supervised/`). A demonstrator of general ant
    instincts (`instinct.rs`: wander, follow trails, carry food home by path integration, lay a
    trail, put down material) labels what an ant should do for what it senses. The data is
    recorded with the nest open, so it covers digging and soil carried up too. The network imitates it with
    backpropagation through time and Adam. DAgger: later rounds let the network drive while the
    demonstrator labels, so it learns to recover from its own mistakes. 10% of the data is held
    out and reported separately. Gradients are checked against finite differences in a test.
-2. **Reinforcement learning during life** (`lifetime.rs`). Reward-modulated node perturbation:
+2. **Reinforcement learning during life** (`learning/lifetime/`). Reward-modulated node perturbation:
    neurons are slightly noisy; each ant keeps an eligibility trace; rewards and penalties from
    events (find food, deliver it, drop it outside the nest, bump, wade) move that ant's own
    weights along its own trace: each ant learns only from what happened to it (tested). When
@@ -142,7 +142,7 @@ training.) Three kinds of learning:
    learning). An elastic pull toward each ant's starting weights stops it forgetting. The gain
    within 10 minutes is small (about 0 to +20% deliveries depending on the run); the test checks
    it does not harm.
-3. **Evolution** (`evolve.rs`). A population of shared brains scored by the lesson's rewards in
+3. **Evolution** (`learning/evolve/`). A population of shared brains scored by the lesson's rewards in
    seeded worlds: elitism, tournament selection, crossover, mutation, adaptive mutation size.
    Runs on a pool of workers; identical results for any worker count. Autosaves every 10
    generations (IndexedDB) and resumes.
@@ -182,21 +182,29 @@ still appear. Nothing leaves the machine.
 
 ## Layout
 
-- `engine/src/` Rust engine
-  - `sim.rs` one seeded run: the order of a tick
-  - `environment/` `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data
-    `WorldConfig` (+ presets); `water.rs` height-field water: flows downhill, walls stop it,
-    material slows it, gaps leak; `field.rs` trail pheromone and food scent: spread and evaporate;
-    `edit.rs` sandbox edits (paint, erase, remove ants)
-  - `colony/` `ants.rs` senses (30 inputs) and actions (7 outputs); `life.rs` hunger, eating, old
-    age; `queen.rs` queen and brood; `underground.rs` the nest; `signals.rs` colony brain: each ant
-    is a spiking neuron; encounters make temporary links
-  - `brain/` `network.rs` recurrent ant network (memory layer + growing association layer) from a
-    flat genome; `controller.rs` decides outputs; `instinct.rs` the demonstrator
-  - `learning/` `supervised.rs` pretraining; `lifetime.rs` rewards and learning during life;
-    `evolve.rs` evolution
+- `engine/src/` Rust engine. A folder's `mod.rs` holds its main type; the files beside it hold one
+  job each
+  - `sim/` one seeded run: the order of a tick (`mod.rs`), `setup`, `nest`, `food`, `stats`
+  - `environment/` `world.rs` grid as flat arrays; `water.rs` height-field water: flows downhill,
+    walls stop it, material slows it, gaps leak; `field.rs` trail pheromone and food scent: spread
+    and evaporate; `edit.rs` sandbox edits (paint, erase, remove ants)
+    - `worldgen/` builds a world from plain data: `config`, `presets`, `generate`, `patches`
+  - `colony/` `life.rs` hunger, eating, old age; `queen.rs` queen and brood; `signals.rs` colony
+    brain: each ant is a spiking neuron; encounters make temporary links
+    - `ants/` the ants on the surface: `channels` (30 inputs, 7 outputs), `sense`, `act`, `events`
+    - `underground/` the nest: `space` (soil), `founding`, `entrance`, `paths`, `sense`, `act`,
+      `records` (activities, event log, totals), `vectors`
+  - `brain/` `controller.rs` decides outputs; `instinct.rs` the demonstrator
+    - `network/` recurrent ant network (memory layer + growing association layer) from a flat
+      genome: `layout`, `forward`, `growth`, `upgrade` (older brains), `individuals` (a brain per
+      ant), `colony_params`
+  - `learning/`
+    - `supervised/` pretraining: `config`, `data`, `backprop`, `adam`
+    - `lifetime/` learning during life: `rewards`, `params`, `traces`, `social`, `growth`
+    - `evolve/` evolution: `config`, `evaluate`, `breeding`, `snapshot`
   - `common/` `constants.rs`; `rng.rs` seeded random numbers
-  - `wasm/` `ffi.rs` the WebAssembly interface; `ffi_learn.rs` the same for learning
+  - `wasm/` the WebAssembly interface, a file per area: `memory`, `simulation`, `fields`,
+    `learning`, `pretraining`, `evolution`, `nest`
 - `engine/tests/` water, field, ant-action, brain, colony, determinism, gradient-check and learning tests
 - `ui/` the frontend (Vite app)
   - `ui/scripts/build-engine.mjs` compiles `engine/` to WebAssembly into `ui/src/engine/`

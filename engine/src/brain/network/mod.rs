@@ -9,8 +9,8 @@
 //! memory neurons hold: c = tanh(W_a . h + b_a).
 //!
 //! The second layer grows. A brain is born with BORN_PAIRS left/right pairs of association neurons
-//! and has room for PAIRS. `grow` adds a pair: while an ant learns (lifetime.rs) or as a mutation
-//! (evolve.rs). A new pair listens but has no say at first (its output weights are zero), so
+//! and has room for PAIRS. `grow` adds a pair: while an ant learns (learning/lifetime) or as a mutation
+//! (learning/evolve). A new pair listens but has no say at first (its output weights are zero), so
 //! growing never changes what an ant already does; learning then gives it a role. Which pairs
 //! exist is part of the genome, so a saved brain keeps them.
 //!
