@@ -3,9 +3,9 @@
 
 use core::f32::consts::PI;
 
-use crate::constants::*;
-use crate::rng::Rng;
-use crate::world::World;
+use crate::common::constants::*;
+use crate::common::rng::Rng;
+use crate::environment::world::World;
 
 /// What each ant senses, normalised to roughly -1..1.
 pub const INPUT_NAMES: [&str; 30] = [
@@ -133,7 +133,7 @@ pub mod event {
 /// First hidden layer: neurons with short-term memory.
 pub const N_MEMORY: usize = 20;
 /// Second hidden layer: room for this many association neurons. A brain starts with some of them
-/// and grows the others (see brain.rs); the ones it has not grown stay silent.
+/// and grows the others (see network.rs); the ones it has not grown stay silent.
 pub const N_ASSOC: usize = 24;
 /// Hidden neurons per ant brain, both layers.
 pub const N_HIDDEN: usize = N_MEMORY + N_ASSOC;
@@ -431,7 +431,7 @@ pub fn act_all(w: &mut World, ants: &mut Ants, m: &mut Metrics) {
                             ev |= event::MATERIAL_DROPPED;
                             built = true;
                             if kind == material::SOIL {
-                                crate::world::settle_soil(w, c);
+                                crate::environment::world::settle_soil(w, c);
                             }
                             break;
                         }

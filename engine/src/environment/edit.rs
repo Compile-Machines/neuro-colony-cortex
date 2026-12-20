@@ -1,7 +1,7 @@
 //! Sandbox edits: change the live world while it runs.
 //! Edits are ordinary state changes; the simulation simply continues from them.
 
-use crate::constants::{MAX_FOOD_PER_CELL, MAX_STACK, material};
+use crate::common::constants::{MAX_FOOD_PER_CELL, MAX_STACK, material};
 use crate::sim::Simulation;
 
 pub mod tool {

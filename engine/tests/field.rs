@@ -1,5 +1,5 @@
-use cortex_engine::field::{FieldParams, diffuse};
-use cortex_engine::world::{World, sum};
+use cortex_engine::environment::field::{FieldParams, diffuse};
+use cortex_engine::environment::world::{World, sum};
 
 fn step(w: &mut World, p: FieldParams, n: u32) {
     for _ in 0..n {

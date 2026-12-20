@@ -1,10 +1,10 @@
-use cortex_engine::ants::{Ants, N_HIDDEN};
-use cortex_engine::brain::ColonyParams;
-use cortex_engine::colony::Colony;
-use cortex_engine::edit::{self, tool};
+use cortex_engine::colony::ants::{Ants, N_HIDDEN};
+use cortex_engine::brain::network::ColonyParams;
+use cortex_engine::colony::signals::Colony;
+use cortex_engine::environment::edit::{self, tool};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
-use cortex_engine::world::World;
-use cortex_engine::worldgen::WorldConfig;
+use cortex_engine::environment::world::World;
+use cortex_engine::environment::worldgen::WorldConfig;
 
 const P: ColonyParams = ColonyParams { self_gain: 0.2, social_gain: 0.5, leak: 0.1, threshold: 0.5 };
 

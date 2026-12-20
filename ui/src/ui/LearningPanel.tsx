@@ -13,7 +13,7 @@ const RATES = [
   { value: '0.003', label: 'Fast' },
 ];
 
-/** Reward numbers of the foraging lesson (engine/src/learning.rs Rewards::foraging). */
+/** Reward numbers of the foraging lesson (engine/src/learning/lifetime.rs Rewards::foraging). */
 const REWARD_TABLE: [string, string][] = [
   ['pick up food', '+1'],
   ['deliver food to the nest', '+5'],

@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use crate::sim::{STAT_FIELDS, SimSetup, Simulation};
-use crate::worldgen::presets;
+use crate::environment::worldgen::presets;
 
 thread_local! {
     /// Last string result (JSON or error text), read with out_ptr/out_len.
@@ -51,15 +51,15 @@ pub extern "C" fn engine_info() {
     let info = serde_json::json!({
         "presets": presets(),
         "statFields": STAT_FIELDS,
-        "inputNames": crate::ants::INPUT_NAMES,
-        "outputNames": crate::ants::OUTPUT_NAMES,
-        "memoryCount": crate::ants::N_MEMORY,
-        "assocCount": crate::ants::N_ASSOC,
-        "genomeLength": crate::brain::GENOME_LEN,
-        "ticksPerSecond": crate::constants::TICKS_PER_SECOND,
+        "inputNames": crate::colony::ants::INPUT_NAMES,
+        "outputNames": crate::colony::ants::OUTPUT_NAMES,
+        "memoryCount": crate::colony::ants::N_MEMORY,
+        "assocCount": crate::colony::ants::N_ASSOC,
+        "genomeLength": crate::brain::network::GENOME_LEN,
+        "ticksPerSecond": crate::common::constants::TICKS_PER_SECOND,
         "minAnts": crate::sim::MIN_ANTS,
         "maxAnts": crate::sim::MAX_ANTS,
-        "eventNames": crate::ants::event::NAMES,
+        "eventNames": crate::colony::ants::event::NAMES,
     });
     set_out(info.to_string());
 }
@@ -261,7 +261,7 @@ pub unsafe extern "C" fn sim_set_signals(h: *mut Simulation, pheromones: u32, an
 /// `h` must be a live handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_edit(h: *mut Simulation, tool: u32, x: f32, y: f32, radius: f32) -> u32 {
-    crate::edit::apply(sim!(h), tool, x, y, radius)
+    crate::environment::edit::apply(sim!(h), tool, x, y, radius)
 }
 
 /// Remove a fraction (0..1) of living ants at random (seeded). Returns how many.
@@ -270,7 +270,7 @@ pub unsafe extern "C" fn sim_edit(h: *mut Simulation, tool: u32, x: f32, y: f32,
 /// `h` must be a live handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_remove_fraction(h: *mut Simulation, fraction: f32) -> u32 {
-    crate::edit::remove_fraction(sim!(h), fraction)
+    crate::environment::edit::remove_fraction(sim!(h), fraction)
 }
 
 /// Changes whenever walls change, so views know to rebuild them.

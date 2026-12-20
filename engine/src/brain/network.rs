@@ -9,7 +9,7 @@
 //! memory neurons hold: c = tanh(W_a . h + b_a).
 //!
 //! The second layer grows. A brain is born with BORN_PAIRS left/right pairs of association neurons
-//! and has room for PAIRS. `grow` adds a pair: while an ant learns (learning.rs) or as a mutation
+//! and has room for PAIRS. `grow` adds a pair: while an ant learns (lifetime.rs) or as a mutation
 //! (evolve.rs). A new pair listens but has no say at first (its output weights are zero), so
 //! growing never changes what an ant already does; learning then gives it a role. Which pairs
 //! exist is part of the genome, so a saved brain keeps them.
@@ -17,7 +17,7 @@
 //! All ants in a colony share one set of
 //! weights (one genome); each ant has its own hidden state.
 //!
-//! The genome also holds four colony-neuron parameters (see colony.rs), so
+//! The genome also holds four colony-neuron parameters (see signals.rs), so
 //! evolution can tune how ants signal each other.
 //!
 //! Bilateral, like an insect brain: the first half of each hidden layer is the left side and
@@ -27,13 +27,13 @@
 //! both sides walks straight on average: there is no built-in turn bias, and
 //! steering has to come from what the ant senses (or from neural noise).
 
-use crate::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS};
+use crate::colony::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS};
 use std::sync::OnceLock;
 
-use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
-use crate::controller::Controller;
-use crate::learning::OnlineLearner;
-use crate::rng::Rng;
+use crate::common::constants::{MOTOR_NOISE, NEURAL_NOISE};
+use crate::brain::controller::Controller;
+use crate::learning::lifetime::OnlineLearner;
+use crate::common::rng::Rng;
 
 /// Memory neurons per side.
 pub const HALF: usize = N_MEMORY / 2;
@@ -469,7 +469,7 @@ pub fn individual(founder: &Brain, a: usize) -> Brain {
             h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
         }
     }
-    let mut rng = Rng::new(crate::rng::derive_seed(h, &[51, a as u32]));
+    let mut rng = Rng::new(crate::common::rng::derive_seed(h, &[51, a as u32]));
     let mut b = founder.clone();
     b.update_genome(|genes| {
         for g in &mut genes[..LEARNABLE] {

@@ -1,9 +1,9 @@
 //! A controller turns every ant's inputs into outputs. In Stage 2 this becomes
 //! the ant neural network; the simulation does not care which one it runs.
 
-use crate::ants::{Ants, N_OUTPUTS, out};
-use crate::brain::{Brain, ColonyParams, NeuralController};
-use crate::rng::Rng;
+use crate::colony::ants::{Ants, N_OUTPUTS, out};
+use crate::brain::network::{Brain, ColonyParams, NeuralController};
+use crate::common::rng::Rng;
 
 pub trait Controller {
     fn name(&self) -> &str;

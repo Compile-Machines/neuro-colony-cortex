@@ -25,11 +25,11 @@
 //! jaws. What they do with those senses is up to each ant's network: nothing steers them. Loose
 //! pellets fall to the tunnel floor. Simplifications: soil does not cave in, one entrance.
 
-use crate::ants::{ANT_SIDES, Ants, FEELER_ANGLE, FOOD_SIDES, MATERIAL_SIDES, N_INPUTS, N_OUTPUTS, OBSTACLE, event, out};
-use crate::constants::{ANT_MAX_SPEED, ANT_MAX_TURN, carry, job, material};
-use crate::queen::Queen;
-use crate::rng::Rng;
-use crate::world::World;
+use crate::colony::ants::{ANT_SIDES, Ants, FEELER_ANGLE, FOOD_SIDES, MATERIAL_SIDES, N_INPUTS, N_OUTPUTS, OBSTACLE, event, out};
+use crate::common::constants::{ANT_MAX_SPEED, ANT_MAX_TURN, carry, job, material};
+use crate::colony::queen::Queen;
+use crate::common::rng::Rng;
+use crate::environment::world::World;
 
 /// Cells across (x), down (depth) and along (z).
 pub const W: usize = 80;

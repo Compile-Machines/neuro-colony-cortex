@@ -17,12 +17,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ants::{Metrics, N_MEMORY};
-use crate::brain::{Brain, GENOME_LEN, NeuralController, PAIRS, gene, grow, pair_genes, upgrade};
-use crate::learning::{OnlineLearner, Rewards, RlParams};
-use crate::rng::{Rng, derive_seed};
+use crate::colony::ants::{Metrics, N_MEMORY};
+use crate::brain::network::{Brain, GENOME_LEN, NeuralController, PAIRS, gene, grow, pair_genes, upgrade};
+use crate::learning::lifetime::{OnlineLearner, Rewards, RlParams};
+use crate::common::rng::{Rng, derive_seed};
 use crate::sim::{ControllerKind, SimSetup, Simulation};
-use crate::worldgen::WorldConfig;
+use crate::environment::worldgen::WorldConfig;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

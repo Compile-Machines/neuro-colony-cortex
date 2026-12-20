@@ -5,15 +5,15 @@
 
 use serde::Deserialize;
 
-use crate::ants::{Ants, Metrics, act_all, build_occupancy, sense_all, sense_events};
-use crate::brain::{Brain, NeuralController};
-use crate::colony::Colony;
-use crate::controller::{Controller, RandomController};
-use crate::field::{DEFAULT_PHEROMONE, DEFAULT_SCENT, FieldParams, step_pheromone, step_scent};
-use crate::rng::{Rng, derive_seed};
-use crate::water::{DEFAULT_WATER, WaterParams, step_water};
-use crate::world::{World, sum};
-use crate::worldgen::{WorldConfig, generate_world};
+use crate::colony::ants::{Ants, Metrics, act_all, build_occupancy, sense_all, sense_events};
+use crate::brain::network::{Brain, NeuralController};
+use crate::colony::signals::Colony;
+use crate::brain::controller::{Controller, RandomController};
+use crate::environment::field::{DEFAULT_PHEROMONE, DEFAULT_SCENT, FieldParams, step_pheromone, step_scent};
+use crate::common::rng::{Rng, derive_seed};
+use crate::environment::water::{DEFAULT_WATER, WaterParams, step_water};
+use crate::environment::world::{World, sum};
+use crate::environment::worldgen::{WorldConfig, generate_world};
 
 pub const MIN_ANTS: usize = 50;
 pub const MAX_ANTS: usize = 1000;
@@ -76,14 +76,14 @@ pub struct Simulation {
     pub last_drained: f64,
     pub stats: [f64; STAT_FIELDS.len()],
     /// The nest underground, if switched on (off by default; it does not change the surface).
-    pub underground: Option<crate::underground::Underground>,
+    pub underground: Option<crate::colony::underground::Underground>,
     /// The queen in the nest's founding chamber; lives while the underground nest is open.
-    pub queen: Option<crate::queen::Queen>,
+    pub queen: Option<crate::colony::queen::Queen>,
     /// The queen and larvae live only on food that ants put down beside them (off: the simpler
     /// model for baselines, where eggs are paid from the store and larvae grow by themselves).
     pub care: bool,
     /// Workers hunger, age and die (life.rs); on together with `care`.
-    pub life: Option<crate::life::Life>,
+    pub life: Option<crate::colony::life::Life>,
     seed: u32,
     patch_moves: u32,
 }
@@ -92,7 +92,7 @@ impl Simulation {
     pub fn new(setup: &SimSetup) -> Self {
         let controller: Box<dyn Controller> = match setup.controller {
             ControllerKind::Random => Box::new(RandomController),
-            ControllerKind::Instinct => Box::new(crate::instinct::InstinctController),
+            ControllerKind::Instinct => Box::new(crate::brain::instinct::InstinctController),
             ControllerKind::Neural => {
                 let (brain, label) = match setup.genome.clone().and_then(Brain::from_genome) {
                     Some(b) => (b, setup.brain_label.clone().unwrap_or_else(|| "neural network (loaded weights)".into())),
@@ -143,7 +143,7 @@ impl Simulation {
     pub fn set_care(&mut self, on: bool) {
         self.care = on;
         if on && self.life.is_none() {
-            self.life = Some(crate::life::Life::new(self.seed, &mut self.ants));
+            self.life = Some(crate::colony::life::Life::new(self.seed, &mut self.ants));
         } else if !on {
             self.life = None;
         }
@@ -208,21 +208,21 @@ impl Simulation {
             for a in 0..self.ants.count {
                 if self.ants.underground[a] != 0 {
                     self.ants.underground[a] = 0;
-                    if self.ants.carrying[a] == crate::constants::carry::FOOD {
-                        self.ants.carrying[a] = crate::constants::carry::NONE; // already counted as delivered
+                    if self.ants.carrying[a] == crate::common::constants::carry::FOOD {
+                        self.ants.carrying[a] = crate::common::constants::carry::NONE; // already counted as delivered
                     }
                     self.ants.x[a] = hx;
                     self.ants.y[a] = hy;
                 }
             }
         }
-        self.underground = (capacity > 0).then(|| crate::underground::Underground::new(crate::rng::derive_seed(seed, &[40]), capacity, self.ants.count));
+        self.underground = (capacity > 0).then(|| crate::colony::underground::Underground::new(crate::common::rng::derive_seed(seed, &[40]), capacity, self.ants.count));
         if let Some(u) = &mut self.underground {
             u.tick = self.tick;
         }
         self.queen = self.underground.as_ref().map(|u| {
             let f = u.chamber_floor();
-            crate::queen::Queen::new(f[0], f[1], f[2], self.tick, u64::from(self.metrics.food_delivered))
+            crate::colony::queen::Queen::new(f[0], f[1], f[2], self.tick, u64::from(self.metrics.food_delivered))
         });
     }
 
@@ -232,16 +232,16 @@ impl Simulation {
         let laid = q.stats.eggs_laid;
         let below = (0..self.ants.count).filter(|&a| self.ants.underground[a] != 0 && self.ants.alive[a] != 0).count();
         // Places left by dead workers are free for newborns.
-        let empty = if self.life.is_some() { crate::life::empty_places(&self.ants, self.tick) } else { 0 };
+        let empty = if self.life.is_some() { crate::colony::life::empty_places(&self.ants, self.tick) } else { 0 };
         let born = q.step(self.tick, u64::from(self.metrics.food_delivered), self.ants.count - empty, u.capacity.saturating_sub(below), self.care);
         self.metrics.workers_born = q.stats.workers_born as u32;
         self.metrics.meals_eaten = (q.stats.queen_meals + q.stats.larva_meals) as u32;
         if q.stats.eggs_laid > laid {
             let p = q.brood.last().map_or([0.0; 3], |b| b.pos);
-            u.events.push(crate::underground::Event {
+            u.events.push(crate::colony::underground::Event {
                 tick: self.tick,
                 ant: self.ants.count as u32,
-                kind: crate::underground::log::EGG_LAID,
+                kind: crate::colony::underground::log::EGG_LAID,
                 x: p[0] as u16,
                 y: p[1] as u16,
                 z: p[2] as u16,
@@ -252,7 +252,7 @@ impl Simulation {
         for p in born {
             // On the surface it would stand at the nest; it starts underground in the chamber.
             let heading = libm::atan2f(p[2] - q.pos[2], p[0] - q.pos[0]);
-            let place = self.life.as_ref().and_then(|_| crate::life::empty_place(&self.ants, self.tick));
+            let place = self.life.as_ref().and_then(|_| crate::colony::life::empty_place(&self.ants, self.tick));
             let a = match place {
                 Some(a) => {
                     self.ants.replace(a, hx, hy, heading);
@@ -298,7 +298,7 @@ impl Simulation {
             let x = p.x + self.rng.normal() as f32 * p.spread;
             let y = p.y + self.rng.normal() as f32 * p.spread;
             if let Some(c) = w.cell_at(x, y) {
-                if w.wall[c] == 0 && w.nest[c] == 0 && w.water[c] <= crate::constants::WADE_DEPTH && w.food[c] < crate::constants::MAX_FOOD_PER_CELL {
+                if w.wall[c] == 0 && w.nest[c] == 0 && w.water[c] <= crate::common::constants::WADE_DEPTH && w.food[c] < crate::common::constants::MAX_FOOD_PER_CELL {
                     w.food[c] += 1;
                 }
             }
@@ -317,7 +317,7 @@ impl Simulation {
             if !left {
                 self.patch_moves += 1;
                 let mut rng = Rng::new(derive_seed(self.seed, &[80, self.patch_moves]));
-                crate::worldgen::place_patch(w, &mut rng, i);
+                crate::environment::worldgen::place_patch(w, &mut rng, i);
             }
         }
     }

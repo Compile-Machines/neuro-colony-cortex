@@ -7,7 +7,7 @@
 //! are computed first and applied together, so visiting order doesn't matter
 //! and total water is conserved.
 
-use crate::world::{World, permeability};
+use crate::environment::world::{World, permeability};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WaterParams {

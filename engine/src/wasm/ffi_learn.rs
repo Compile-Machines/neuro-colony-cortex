@@ -4,13 +4,13 @@
 
 use std::cell::RefCell;
 
-use crate::brain::{Brain, known_length, upgrade};
-use crate::evolve::{EvalResult, EvolveConfig, Evolution, Snapshot, evaluate, validation_seed};
-use crate::ffi::set_out;
-use crate::learning::{OnlineLearner, RlParams};
-use crate::rng::{Rng, derive_seed};
+use crate::brain::network::{Brain, known_length, upgrade};
+use crate::learning::evolve::{EvalResult, EvolveConfig, Evolution, Snapshot, evaluate, validation_seed};
+use crate::wasm::ffi::set_out;
+use crate::learning::lifetime::{OnlineLearner, RlParams};
+use crate::common::rng::{Rng, derive_seed};
 use crate::sim::Simulation;
-use crate::supervised::{PretrainConfig, Pretrainer};
+use crate::learning::supervised::{PretrainConfig, Pretrainer};
 
 thread_local! {
     static LEARN_STATS: RefCell<[f64; 7]> = const { RefCell::new([0.0; 7]) };
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn sim_genome(h: *mut Simulation) -> *const f32 {
     }
 }
 
-/// Ant `ant`'s own brain: its expanded weights (EXPANDED_LEN f32, the layout in brain.rs), or null.
+/// Ant `ant`'s own brain: its expanded weights (EXPANDED_LEN f32, the layout in network.rs), or null.
 ///
 /// # Safety
 /// `h` must be a live simulation. Valid until the next step.
@@ -112,7 +112,7 @@ pub unsafe extern "C" fn sim_ant_brain_stats(h: *mut Simulation, ant: u32) -> *c
     let v = match s.controller.as_neural() {
         Some(nc) if a < nc.ant_brains.len() => {
             let (g, f) = (nc.ant_brains[a].genome(), nc.brain.genome());
-            let n = crate::brain::LEARNABLE;
+            let n = crate::brain::network::LEARNABLE;
             let d = (g[..n].iter().zip(&f[..n]).map(|(x, y)| f64::from(x - y).powi(2)).sum::<f64>() / n as f64).sqrt();
             let r = nc.learner.as_ref().and_then(|l| l.ant_total.get(a).copied()).unwrap_or(0.0);
             [d, r, nc.learner.as_ref().map_or(0.0, |l| f64::from(l.grown_by(a)))]
@@ -410,9 +410,9 @@ pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
     let events = std::mem::take(&mut u.events);
     let (loose, held, surface) = u.soil_accounted(&s.world, &s.ants);
     let j = serde_json::json!({
-        "width": crate::underground::W,
-        "depth": crate::underground::D,
-        "length": crate::underground::L,
+        "width": crate::colony::underground::W,
+        "depth": crate::colony::underground::D,
+        "length": crate::colony::underground::L,
         "entranceX": u.entrance_x,
         "entranceZ": u.entrance_z,
         "version": u.version,
@@ -424,24 +424,24 @@ pub unsafe extern "C" fn sim_ug_report(h: *mut Simulation) -> u32 {
         "stats": u.stats,
         "soil": { "loose": loose, "held": held, "surface": surface },
         "activity": u.activity_counts(&s.ants),
-        "activityNames": crate::underground::activity::NAMES,
+        "activityNames": crate::colony::underground::activity::NAMES,
         "events": events,
         "hash": u.hash(),
         // Flat: x, depth, z (cell) per piece of food lying in the tunnels.
-        "food": u.food.iter().flat_map(|&c| { let c = c as usize; [c % crate::underground::W, c / (crate::underground::W * crate::underground::L), (c / crate::underground::W) % crate::underground::L] }).collect::<Vec<usize>>(),
+        "food": u.food.iter().flat_map(|&c| { let c = c as usize; [c % crate::colony::underground::W, c / (crate::colony::underground::W * crate::colony::underground::L), (c / crate::colony::underground::W) % crate::colony::underground::L] }).collect::<Vec<usize>>(),
         "queen": s.queen.as_ref().map(|q| serde_json::json!({
             "pos": q.pos,
             "heading": q.heading,
             "stats": q.stats,
             // Flat: x, depth, z, stage (0 egg, 1 larva, 2 pupa) per brood item.
             "brood": q.brood.iter().flat_map(|b| [b.pos[0], b.pos[1], b.pos[2], f32::from(b.stage())]).collect::<Vec<f32>>(),
-            "stageNames": crate::queen::STAGE_NAMES,
+            "stageNames": crate::colony::queen::STAGE_NAMES,
             "needsCare": s.care,
             "rules": {
-                "layEvery": crate::queen::LAY_EVERY,
-                "eggCost": crate::queen::EGG_COST,
-                "stages": crate::queen::STAGES,
-                "larvaMeals": crate::queen::LARVA_MEALS,
+                "layEvery": crate::colony::queen::LAY_EVERY,
+                "eggCost": crate::colony::queen::EGG_COST,
+                "stages": crate::colony::queen::STAGES,
+                "larvaMeals": crate::colony::queen::LARVA_MEALS,
             },
         })),
     });

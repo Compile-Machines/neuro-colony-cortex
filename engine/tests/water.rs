@@ -1,7 +1,7 @@
-use cortex_engine::constants::material;
-use cortex_engine::rng::Rng;
-use cortex_engine::water::{WaterParams, step_water};
-use cortex_engine::world::{World, sum};
+use cortex_engine::common::constants::material;
+use cortex_engine::common::rng::Rng;
+use cortex_engine::environment::water::{WaterParams, step_water};
+use cortex_engine::environment::world::{World, sum};
 
 const CLOSED: WaterParams = WaterParams { flow_rate: 0.2, drain_rate: 0.0, evaporation: 0.0 };
 

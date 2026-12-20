@@ -1,12 +1,12 @@
 //! The queen in the founding chamber: she lays eggs (paid from her reserve, then from food the
 //! foragers deliver), the brood grows, and new workers join the colony with their own brains.
-use cortex_engine::ants::N_HIDDEN;
-use cortex_engine::queen::{FOUNDING_RESERVE, LAY_EVERY, STAGES};
-use cortex_engine::learning::{OnlineLearner, Rewards, RlParams};
+use cortex_engine::colony::ants::N_HIDDEN;
+use cortex_engine::colony::queen::{FOUNDING_RESERVE, LAY_EVERY, STAGES};
+use cortex_engine::learning::lifetime::{OnlineLearner, Rewards, RlParams};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
 
 fn sim(kind: ControllerKind) -> Simulation {
-    let setup = SimSetup { world: cortex_engine::worldgen::WorldConfig::foraging(), ant_count: 100, seed: 9, pheromones_enabled: true, controller: kind, genome: None, brain_label: None };
+    let setup = SimSetup { world: cortex_engine::environment::worldgen::WorldConfig::foraging(), ant_count: 100, seed: 9, pheromones_enabled: true, controller: kind, genome: None, brain_label: None };
     let mut s = Simulation::new(&setup);
     s.set_underground(9, 40);
     s
@@ -16,7 +16,7 @@ const HATCH: u64 = STAGES[0] + STAGES[1] + STAGES[2];
 
 #[test]
 fn no_queen_without_the_nest() {
-    let setup = SimSetup { world: cortex_engine::worldgen::WorldConfig::foraging(), ant_count: 100, seed: 9, pheromones_enabled: true, controller: ControllerKind::Instinct, genome: None, brain_label: None };
+    let setup = SimSetup { world: cortex_engine::environment::worldgen::WorldConfig::foraging(), ant_count: 100, seed: 9, pheromones_enabled: true, controller: ControllerKind::Instinct, genome: None, brain_label: None };
     let mut s = Simulation::new(&setup);
     s.run(HATCH as u32 + 600);
     assert!(s.queen.is_none());
@@ -47,7 +47,7 @@ fn reserve_then_food() {
     // Random ants deliver (almost) nothing: after the reserve she stops laying.
     s.run((LAY_EVERY * (FOUNDING_RESERVE + 6)) as u32);
     let q = s.queen.as_ref().unwrap();
-    let fed = q.stats.food_used / cortex_engine::queen::EGG_COST;
+    let fed = q.stats.food_used / cortex_engine::colony::queen::EGG_COST;
     assert_eq!(q.stats.reserve, 0);
     assert_eq!(q.stats.eggs_laid, FOUNDING_RESERVE + fed, "every egg beyond the reserve is paid with food");
 }

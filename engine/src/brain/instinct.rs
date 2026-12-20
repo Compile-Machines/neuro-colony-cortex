@@ -14,9 +14,9 @@
 //!
 //! The demonstrator is a fixed rule set, not a learner; it is shown in the UI as such.
 
-use crate::ants::{Ants, FOOD_SIDES, N_INPUTS, N_OUTPUTS, out};
-use crate::controller::Controller;
-use crate::rng::Rng;
+use crate::colony::ants::{Ants, FOOD_SIDES, N_INPUTS, N_OUTPUTS, out};
+use crate::brain::controller::Controller;
+use crate::common::rng::Rng;
 
 /// Food smell (0..1) at which an ant tries to pick food up.
 pub const PICK_SMELL: f32 = 0.3;

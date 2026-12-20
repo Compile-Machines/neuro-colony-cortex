@@ -1,6 +1,6 @@
-use cortex_engine::ants::{N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS};
-use cortex_engine::brain::{BORN_PAIRS, Brain, GENOME_LEN, PAIRS, gene, pair_genes};
-use cortex_engine::rng::Rng;
+use cortex_engine::colony::ants::{N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS};
+use cortex_engine::brain::network::{BORN_PAIRS, Brain, GENOME_LEN, PAIRS, gene, pair_genes};
+use cortex_engine::common::rng::Rng;
 
 #[test]
 fn zero_weights_give_neutral_outputs() {

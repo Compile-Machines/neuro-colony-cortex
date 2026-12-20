@@ -1,4 +1,4 @@
-use crate::constants::PERMEABILITY;
+use crate::common::constants::PERMEABILITY;
 
 #[derive(Clone, Debug)]
 pub struct NestSite {
@@ -122,7 +122,7 @@ pub fn permeability(wall: &[u8], material_type: &[u8], material_count: &[u8], i:
 /// pellets above a neighbouring cell (physics: loose soil cannot hold a steeper slope).
 /// It never slides into walls, the nest, or onto other materials. Deterministic.
 pub fn settle_soil(w: &mut World, mut c: usize) {
-    use crate::constants::{SOIL_REPOSE, material, max_stack};
+    use crate::common::constants::{SOIL_REPOSE, material, max_stack};
     for _ in 0..16 {
         let (x, y) = ((c % w.width) as i32, (c / w.width) as i32);
         let here = w.material_count[c];

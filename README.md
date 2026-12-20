@@ -55,7 +55,7 @@ Ant brains: "Neural network" (untrained, or a trained brain loaded from Machine 
 ## Nest underground
 
 "Nest" (beside 3D and Map) shows a cross-section of the soil under the entrance; "Show nest" in
-3D cuts the world open there. There is one colony (`engine/src/underground.rs`): the same ants
+3D cuts the world open there. There is one colony (`engine/src/colony/underground.rs`): the same ants
 that forage walk into the entrance hole at the centre of the nest (if they are not carrying
 food and there is room) and climb back out at the top of the shaft. Underground their senses
 are re-mapped to the soil (soil straight ahead plays the part of food, the entrance plays home),
@@ -76,7 +76,7 @@ drag) to look with the mouse, scroll to change speed, Escape to leave. Tunnel wa
 their tunnels, so from inside the soil the near walls fall away and the tunnels around the
 camera show; a lamp travels with the camera, and the surface is hidden while it is underground. Simplified: soil does not cave in, one entrance, the food store is at the entrance.
 
-**The queen** (`engine/src/queen.rs`) lives in the founding chamber while the nest is open.
+**The queen** (`engine/src/colony/queen.rs`) lives in the founding chamber while the nest is open.
 She lays at most one egg every 10 simulated seconds: the first 8 from her founding reserve,
 then each costs 2 food the foragers delivered, so the colony grows as fast as it forages.
 Egg 30 s, larva 45 s, pupa 30 s, then a new worker joins the colony underground with the
@@ -96,7 +96,7 @@ Designed by hand: the body, the senses, the queen's rules, and what counts as re
 Make a new one: `cargo run --release --example evolve_nest -- out.json 100 40 2 4000 100 1`. Check it:
 `cargo run --release --example care_eval -- out.json 12 12000 200 900 40`. Tests: `engine/tests/care.rs`.
 
-**Hunger and old age** (`engine/src/life.rs`, on together with caring): a full worker starves after
+**Hunger and old age** (`engine/src/colony/life.rs`, on together with caring): a full worker starves after
 20 simulated minutes without food and dies of old age at 30 to 50 minutes, so a colony lasts only
 while it feeds itself and raises young. An ant feels its own hunger and age, and has an "eat" action
 that swallows food in its jaws if it has room for it. When to eat, carry or give food away is up to its
@@ -127,14 +127,14 @@ small random differences (`brain::individual`), so no two ants are wired alike. 
 neurons were measured and not kept: 2.5 to 3 times slower and worse at imitation for the same
 training.) Three kinds of learning:
 
-1. **Supervised pretraining** (`engine/src/supervised.rs`). A demonstrator of general ant
+1. **Supervised pretraining** (`engine/src/learning/supervised.rs`). A demonstrator of general ant
    instincts (`instinct.rs`: wander, follow trails, carry food home by path integration, lay a
    trail, put down material) labels what an ant should do for what it senses. The data is
    recorded with the nest open, so it covers digging and soil carried up too. The network imitates it with
    backpropagation through time and Adam. DAgger: later rounds let the network drive while the
    demonstrator labels, so it learns to recover from its own mistakes. 10% of the data is held
    out and reported separately. Gradients are checked against finite differences in a test.
-2. **Reinforcement learning during life** (`learning.rs`). Reward-modulated node perturbation:
+2. **Reinforcement learning during life** (`lifetime.rs`). Reward-modulated node perturbation:
    neurons are slightly noisy; each ant keeps an eligibility trace; rewards and penalties from
    events (find food, deliver it, drop it outside the nest, bump, wade) move that ant's own
    weights along its own trace: each ant learns only from what happened to it (tested). When
@@ -183,17 +183,20 @@ still appear. Nothing leaves the machine.
 ## Layout
 
 - `engine/src/` Rust engine
-  - `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data `WorldConfig` (+ presets)
-  - `water.rs` height-field water: flows downhill, walls stop it, material slows it, gaps leak
-  - `field.rs` trail pheromone and food scent: spread and evaporate
-  - `ants.rs` senses (30 inputs) and actions (7 outputs); `controller.rs` decides outputs
-  - `brain.rs` recurrent ant network (memory layer + growing association layer) from a flat genome
-  - `life.rs` hunger, eating, old age; `queen.rs` queen and brood; `underground.rs` the nest
-  - `colony.rs` colony brain: each ant is a spiking neuron; encounters make temporary links
-  - `edit.rs` sandbox edits (paint, erase, remove ants)
-  - `instinct.rs` the demonstrator; `supervised.rs` pretraining; `learning.rs` rewards and
-    learning during life; `evolve.rs` evolution; `ffi_learn.rs` their WebAssembly interface
-  - `sim.rs` one seeded run; `rng.rs` seeded random numbers; `ffi.rs` the WebAssembly interface
+  - `sim.rs` one seeded run: the order of a tick
+  - `environment/` `world.rs` grid as flat arrays; `worldgen.rs` builds a world from plain-data
+    `WorldConfig` (+ presets); `water.rs` height-field water: flows downhill, walls stop it,
+    material slows it, gaps leak; `field.rs` trail pheromone and food scent: spread and evaporate;
+    `edit.rs` sandbox edits (paint, erase, remove ants)
+  - `colony/` `ants.rs` senses (30 inputs) and actions (7 outputs); `life.rs` hunger, eating, old
+    age; `queen.rs` queen and brood; `underground.rs` the nest; `signals.rs` colony brain: each ant
+    is a spiking neuron; encounters make temporary links
+  - `brain/` `network.rs` recurrent ant network (memory layer + growing association layer) from a
+    flat genome; `controller.rs` decides outputs; `instinct.rs` the demonstrator
+  - `learning/` `supervised.rs` pretraining; `lifetime.rs` rewards and learning during life;
+    `evolve.rs` evolution
+  - `common/` `constants.rs`; `rng.rs` seeded random numbers
+  - `wasm/` `ffi.rs` the WebAssembly interface; `ffi_learn.rs` the same for learning
 - `engine/tests/` water, field, ant-action, brain, colony, determinism, gradient-check and learning tests
 - `ui/` the frontend (Vite app)
   - `ui/scripts/build-engine.mjs` compiles `engine/` to WebAssembly into `ui/src/engine/`

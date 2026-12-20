@@ -1,5 +1,5 @@
 /**
- * Thin TypeScript wrapper around the Rust/WebAssembly engine (engine/src/ffi.rs).
+ * Thin TypeScript wrapper around the Rust/WebAssembly engine (engine/src/wasm/ffi.rs).
  * Grid and ant arrays are read straight out of WebAssembly memory with typed
  * array views: no copying, no serialisation.
  */
@@ -37,7 +37,7 @@ export interface SimSetup {
 
 export type ControllerKind = 'neural' | 'random' | 'instinct';
 
-/** Reward per event, per ant per tick (engine/src/learning.rs Rewards). */
+/** Reward per event, per ant per tick (engine/src/learning/lifetime.rs Rewards). */
 export interface Rewards {
   foodPicked: number;
   foodDelivered: number;
@@ -155,7 +155,7 @@ export interface EngineInfo {
   eventNames: string[];
 }
 
-/** Bit flags in the AntEvents field (engine/src/ants.rs event). */
+/** Bit flags in the AntEvents field (engine/src/colony/ants.rs event). */
 export const AntEvent = {
   FoodPicked: 1, FoodDelivered: 2, MaterialPicked: 4, MaterialDropped: 8, MaterialPushed: 16,
   Blocked: 32, InWater: 64, FoodDropped: 128, FedNestmate: 256, Ate: 512,
@@ -177,7 +177,7 @@ const FLOAT_FIELDS = new Set<number>([
   Field.AntInputs, Field.AntHidden, Field.AntOutputs, Field.ColonyPotential,
 ]);
 /**
- * Where each part of an ant's weights sits (engine/src/brain.rs expanded layout): nI senses, nM
+ * Where each part of an ant's weights sits (engine/src/brain/network.rs expanded layout): nI senses, nM
  * memory neurons, room for nA association neurons, nO actions; nH = both hidden layers. `gate` is
  * 1 for each association neuron the brain has, 0 for room it has not grown into.
  */
@@ -211,14 +211,14 @@ export interface AntBrain {
   grown: number;
 }
 
-/** Underground nest arrays (engine/src/ffi_learn.rs ug_field). */
+/** Underground nest arrays (engine/src/wasm/ffi_learn.rs ug_field). */
 export const UgField = { Soil: 0, Loose: 1, Pheromone: 2, Mound: 3, AntPos: 4, AntHead: 5, AntUp: 6, AntCarrying: 7, AntActivity: 8, AntOutputs: 9, AntPresent: 10 } as const;
 /** Soil value of rock (cannot be dug). */
 export const UG_ROCK = 255;
-/** Underground log event kinds (engine/src/underground.rs log). */
+/** Underground log event kinds (engine/src/colony/underground.rs log). */
 export const UgEvent = { Dug: 0, CarriedUp: 1, LeftLoose: 2, TookLoose: 3, WentDown: 4, CameUp: 5, EggLaid: 6, Hatched: 7, FedQueen: 8, FedLarva: 9, TookFood: 10, LeftFood: 11, Starved: 12, DiedOld: 13 } as const;
 
-/** The queen in the founding chamber (engine/src/queen.rs). */
+/** The queen in the founding chamber (engine/src/colony/queen.rs). */
 export interface QueenReport {
   /** x, depth, z in underground cells. */
   pos: [number, number, number];
@@ -249,7 +249,7 @@ export interface UndergroundReport {
   colony: number;
   /** Ants alive, above and below ground. */
   living: number;
-  /** Deaths and meals of the workers; null when they neither hunger nor age (engine/src/life.rs). */
+  /** Deaths and meals of the workers; null when they neither hunger nor age (engine/src/colony/life.rs). */
   life: { diedHungry: number; diedOld: number; meals: number; mealsBelow: number } | null;
   /** Workers with less than a quarter of their energy left. */
   hungryWorkers: number;
@@ -404,7 +404,7 @@ function withF32<T>(x: Exports, values: ArrayLike<number> | null, f: (ptr: numbe
   return withBytes(x, new Uint8Array(arr.buffer), (p) => f(p, arr.length));
 }
 
-/** Live learning numbers (engine/src/learning.rs RlStats). */
+/** Live learning numbers (engine/src/learning/lifetime.rs RlStats). */
 export interface LearningStats {
   on: boolean;
   totalReward: number;

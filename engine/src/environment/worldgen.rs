@@ -4,9 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::constants::{MAX_FOOD_PER_CELL, material};
-use crate::rng::Rng;
-use crate::world::{FoodPatch, NestSite, World};
+use crate::common::constants::{MAX_FOOD_PER_CELL, material};
+use crate::common::rng::Rng;
+use crate::environment::world::{FoodPatch, NestSite, World};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,7 +225,7 @@ fn value_noise(rng: &mut Rng, w: usize, h: usize, cell: f64) -> Vec<f64> {
 /// Put food patch `i` somewhere new, with a full load of food.
 pub fn place_patch(w: &mut World, rng: &mut Rng, i: usize) {
     let (nx, ny) = (w.nests[0].x, w.nests[0].y);
-    let open = |w: &World, x: f32, y: f32| w.cell_at(x, y).filter(|&c| w.wall[c] == 0 && w.nest[c] == 0 && w.water[c] <= crate::constants::WADE_DEPTH);
+    let open = |w: &World, x: f32, y: f32| w.cell_at(x, y).filter(|&c| w.wall[c] == 0 && w.nest[c] == 0 && w.water[c] <= crate::common::constants::WADE_DEPTH);
     for _ in 0..50 {
         let x = rng.range(f64::from(w.food_from_x).max(4.0), w.width as f64 - 4.0) as f32;
         let y = rng.range(4.0, w.height as f64 - 4.0) as f32;
@@ -374,7 +374,7 @@ pub fn generate_world(cfg: &WorldConfig, seed: u32) -> World {
     let blocked = |world: &World, i: usize| channel[i] != 0 || pond[i] != 0 || world.wall[i] != 0 || world.nest[i] != 0;
 
     // Food clusters, away from the nest.
-    world.food_regrow = (cfg.food.regrow_per_minute / (60.0 * f64::from(crate::constants::TICKS_PER_SECOND))) as f32;
+    world.food_regrow = (cfg.food.regrow_per_minute / (60.0 * f64::from(crate::common::constants::TICKS_PER_SECOND))) as f32;
     for _ in 0..cfg.food.clusters {
         let (mut cx, mut cy) = (0.0, 0.0);
         for _ in 0..50 {

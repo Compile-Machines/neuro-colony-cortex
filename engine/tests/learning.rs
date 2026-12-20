@@ -1,12 +1,12 @@
 //! Proof that each kind of learning really learns (Stage 3), measured on worlds not trained on.
 
-use cortex_engine::brain::{BORN_PAIRS, Brain};
-use cortex_engine::evolve::{EvalResult, EvolveConfig, Evolution, evaluate, run_generation, validate, validation_seed};
-use cortex_engine::learning::{OnlineLearner, RlParams, Rewards};
-use cortex_engine::rng::{Rng, derive_seed};
+use cortex_engine::brain::network::{BORN_PAIRS, Brain};
+use cortex_engine::learning::evolve::{EvalResult, EvolveConfig, Evolution, evaluate, run_generation, validate, validation_seed};
+use cortex_engine::learning::lifetime::{OnlineLearner, RlParams, Rewards};
+use cortex_engine::common::rng::{Rng, derive_seed};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
-use cortex_engine::supervised::{PretrainConfig, Pretrainer};
-use cortex_engine::worldgen::WorldConfig;
+use cortex_engine::learning::supervised::{PretrainConfig, Pretrainer};
+use cortex_engine::environment::worldgen::WorldConfig;
 
 fn untrained() -> Vec<f32> {
     Brain::random(&mut Rng::new(derive_seed(1, &[3]))).genome().to_vec()
@@ -146,7 +146,7 @@ fn learning_during_life_is_deterministic() {
         sim.controller.as_neural().unwrap().learner = Some(OnlineLearner::new(n, Rewards::foraging(), RlParams::default()));
         sim.run(500);
         let nc = sim.controller.as_neural().unwrap();
-        let born: Vec<Vec<f32>> = (0..n).map(|i| cortex_engine::brain::individual(&nc.brain, i).genome().to_vec()).collect();
+        let born: Vec<Vec<f32>> = (0..n).map(|i| cortex_engine::brain::network::individual(&nc.brain, i).genome().to_vec()).collect();
         let now: Vec<Vec<f32>> = nc.ant_brains.iter().map(|b| b.genome().to_vec()).collect();
         (sim.state_hash(), now, born)
     };
@@ -178,7 +178,7 @@ fn each_ant_learns_only_from_its_own_experience() {
     let nc = sim.controller.as_neural().unwrap();
     let (mut changed, mut untouched) = (0, 0);
     for a in 0..n {
-        let born = cortex_engine::brain::individual(&nc.brain, a);
+        let born = cortex_engine::brain::network::individual(&nc.brain, a);
         let moved = nc.ant_brains[a].genome() != born.genome();
         if moved {
             changed += 1;

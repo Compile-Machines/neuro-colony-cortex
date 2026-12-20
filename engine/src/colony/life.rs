@@ -5,11 +5,11 @@
 //! food in its jaws if there is room for it. When to pick food up, eat it, carry it home or give
 //! it away is up to each ant's network.
 
-use crate::ants::{Ants, N_INPUTS, N_OUTPUTS, OWN_AGE, OWN_HUNGER, event, out};
-use crate::constants::carry;
-use crate::rng::{Rng, derive_seed};
+use crate::colony::ants::{Ants, N_INPUTS, N_OUTPUTS, OWN_AGE, OWN_HUNGER, event, out};
+use crate::common::constants::carry;
+use crate::common::rng::{Rng, derive_seed};
 use crate::sim::Simulation;
-use crate::underground::log;
+use crate::colony::underground::log;
 
 /// A full ant starves after this long without food (20 simulated minutes).
 pub const FULL_LASTS: f32 = 12_000.0;

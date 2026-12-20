@@ -2,11 +2,11 @@
 //! that learned to forage by imitation; caring for the young is not shown to them, only selected
 //! for. Writes the best brain so far after every check on worlds never trained on.
 //! Args: out.json generations population worlds ticks ants seed [start.json]
-use cortex_engine::brain::Brain;
-use cortex_engine::evolve::{EvalResult, EvolveConfig, Evolution, evaluate, validation_seed};
-use cortex_engine::rng::{Rng, derive_seed};
-use cortex_engine::worldgen::WorldConfig;
-use cortex_engine::supervised::{PretrainConfig, Pretrainer};
+use cortex_engine::brain::network::Brain;
+use cortex_engine::learning::evolve::{EvalResult, EvolveConfig, Evolution, evaluate, validation_seed};
+use cortex_engine::common::rng::{Rng, derive_seed};
+use cortex_engine::environment::worldgen::WorldConfig;
+use cortex_engine::learning::supervised::{PretrainConfig, Pretrainer};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const THREADS: usize = 10;

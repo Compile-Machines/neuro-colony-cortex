@@ -1,6 +1,6 @@
-use cortex_engine::ants::{Ants, Metrics, N_OUTPUTS, act_all, out};
-use cortex_engine::constants::{carry, material};
-use cortex_engine::world::{NestSite, World};
+use cortex_engine::colony::ants::{Ants, Metrics, N_OUTPUTS, act_all, out};
+use cortex_engine::common::constants::{carry, material};
+use cortex_engine::environment::world::{NestSite, World};
 
 /// A 10x3 strip with a nest at the left; one ant at (3.5, 1.5) facing +x.
 fn strip() -> (World, Ants) {

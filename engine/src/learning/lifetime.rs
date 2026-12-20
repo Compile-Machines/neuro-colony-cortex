@@ -13,16 +13,16 @@
 //! Growing: an ant whose rewards keep surprising it has something left to learn. Once the
 //! surprise adds up (and it has earned something at all) it grows a pair of association neurons
 //! tuned to what it was going through at that moment. Each further pair takes more. New neurons
-//! start without a say in its actions and learn faster than old ones.
+//! start without a say in its actions. (Making them learn faster than old ones was measured: worse.)
 //!
 //! Nothing here knows the task: it only sees reward numbers attached to events.
 
 use serde::{Deserialize, Serialize};
 
-use crate::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS, event};
-use crate::brain::{B_A, B_H, B_OUT, Brain, EXPANDED_LEN, GATE, LEARNABLE, PAIRS, W_A, W_AO, W_IN, W_OUT, W_REC, fold, pair_genes};
-use crate::constants::{MOTOR_NOISE, NEURAL_NOISE};
-use crate::rng::{Rng, derive_seed};
+use crate::colony::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS, event};
+use crate::brain::network::{B_A, B_H, B_OUT, Brain, EXPANDED_LEN, GATE, LEARNABLE, PAIRS, W_A, W_AO, W_IN, W_OUT, W_REC, fold, pair_genes};
+use crate::common::constants::{MOTOR_NOISE, NEURAL_NOISE};
+use crate::common::rng::{Rng, derive_seed};
 
 /// Reward (or penalty, if negative) for each event, per ant per tick.
 /// Lessons define these; the same numbers drive learning during life and evolution's score.
@@ -119,13 +119,13 @@ pub struct RlParams {
     /// Surprise (reward that differed from the usual, added up) it takes to grow the first pair of
     /// neurons; the second takes twice as much, and so on. 0 = brains do not grow.
     pub grow_at: f32,
-    /// How many times faster than the rest the neurons grown in this life learn.
+    /// How many times faster than the rest the neurons grown in this life learn (1 = the same).
     pub young: f32,
 }
 
 impl Default for RlParams {
     fn default() -> Self {
-        Self { rate: 0.001, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01, anchor: 0.002, social: 0.05, social_every: 10, grow_at: 15.0, young: 5.0 }
+        Self { rate: 0.001, trace_decay: 0.97, baseline_rate: 0.01, max_step: 0.01, anchor: 0.002, social: 0.05, social_every: 10, grow_at: 15.0, young: 1.0 }
     }
 }
 

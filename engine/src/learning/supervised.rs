@@ -14,13 +14,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS, out};
-use crate::brain::{B_A, B_H, B_OUT, Brain, ColonyParams, EXPANDED_LEN, GATE, GENOME_LEN, TAU, W_A, W_AO, W_IN, W_OUT, W_REC, fold, sigmoid, tau_of};
-use crate::controller::Controller;
-use crate::instinct::{instinct, wander_amplitude};
-use crate::rng::{Rng, derive_seed};
+use crate::colony::ants::{Ants, N_ASSOC, N_HIDDEN, N_INPUTS, N_MEMORY, N_OUTPUTS, out};
+use crate::brain::network::{B_A, B_H, B_OUT, Brain, ColonyParams, EXPANDED_LEN, GATE, GENOME_LEN, TAU, W_A, W_AO, W_IN, W_OUT, W_REC, fold, sigmoid, tau_of};
+use crate::brain::controller::Controller;
+use crate::brain::instinct::{instinct, wander_amplitude};
+use crate::common::rng::{Rng, derive_seed};
 use crate::sim::{ControllerKind, SimSetup, Simulation};
-use crate::worldgen::WorldConfig;
+use crate::environment::worldgen::WorldConfig;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

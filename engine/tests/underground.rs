@@ -1,10 +1,10 @@
 //! The underground nest, dug by the colony's own ants: the same ants walk down the entrance
 //! and come back up. Soil is conserved, the mound is only soil ants carried up and put down,
 //! and runs repeat exactly.
-use cortex_engine::constants::{carry, material};
+use cortex_engine::common::constants::{carry, material};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
-use cortex_engine::underground::ROCK;
-use cortex_engine::worldgen::WorldConfig;
+use cortex_engine::colony::underground::ROCK;
+use cortex_engine::environment::worldgen::WorldConfig;
 
 fn sim(kind: ControllerKind, room: usize) -> Simulation {
     let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 120, seed: 4, pheromones_enabled: true, controller: kind, genome: None, brain_label: None };

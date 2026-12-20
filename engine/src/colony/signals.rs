@@ -14,9 +14,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::ants::{Ants, N_HIDDEN, N_MEMORY};
-use crate::brain::ColonyParams;
-use crate::world::World;
+use crate::colony::ants::{Ants, N_HIDDEN, N_MEMORY};
+use crate::brain::network::ColonyParams;
+use crate::environment::world::World;
 
 /// Ants closer than this (in cells) are touching and connect.
 pub const ENCOUNTER_DIST: f32 = 1.0;

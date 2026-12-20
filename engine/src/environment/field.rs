@@ -1,6 +1,6 @@
 //! Spreading, fading fields: trail pheromone and food scent.
 
-use crate::world::World;
+use crate::environment::world::World;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FieldParams {

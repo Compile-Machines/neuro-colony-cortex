@@ -212,11 +212,11 @@ impl Queen {
         let near = |t: [f32; 3]| (0..3).map(|k| (t[k] - p[k]).powi(2)).sum::<f32>() < REACH * REACH;
         if let Some(i) = self.hungry_larva(p).filter(|&i| near(self.brood[i].pos)) {
             self.feed_larva(i);
-            return Some(crate::underground::log::FED_LARVA);
+            return Some(crate::colony::underground::log::FED_LARVA);
         }
         (self.hungry() && near(self.pos)).then(|| {
             self.feed_queen();
-            crate::underground::log::FED_QUEEN
+            crate::colony::underground::log::FED_QUEEN
         })
     }
 
