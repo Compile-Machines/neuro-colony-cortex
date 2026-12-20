@@ -15,175 +15,23 @@
 //! evaluated (Baldwinian: the genome is unchanged, only how well it learns counts), or,
 //! with `lamarckian`, what they learned is written back into the genome.
 
+mod breeding;
+mod config;
+mod evaluate;
+mod snapshot;
+
+pub use breeding::mutate;
+pub use config::EvolveConfig;
+pub use evaluate::{BORN, EvalResult, MEAL, controller_for, evaluate, score, train_seed, validate, validation_seed};
+pub use snapshot::Snapshot;
+
 use serde::{Deserialize, Serialize};
 
-use crate::colony::ants::{Metrics, N_MEMORY};
-use crate::brain::network::{Brain, GENOME_LEN, NeuralController, PAIRS, gene, grow, pair_genes, upgrade};
-use crate::learning::lifetime::{OnlineLearner, Rewards, RlParams};
+use crate::brain::network::{Brain, GENOME_LEN, PAIRS, gene, grow, pair_genes, upgrade};
+use crate::colony::ants::N_MEMORY;
 use crate::common::rng::{Rng, derive_seed};
-use crate::sim::{ControllerKind, SimSetup, Simulation};
-use crate::environment::worldgen::WorldConfig;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct EvolveConfig {
-    pub seed: u32,
-    pub world: WorldConfig,
-    pub rewards: Rewards,
-    pub population: usize,
-    pub elite: usize,
-    pub tournament: usize,
-    pub worlds_per_eval: u32,
-    pub ticks: u32,
-    pub ant_count: usize,
-    pub mutation: f32,
-    pub crossover: f32,
-    pub learn_in_life: bool,
-    pub lamarckian: bool,
-    pub rl: RlParams,
-    /// Room in the nest (0 = nest closed). Open, the queen and larvae live only on food ants
-    /// bring them, and a colony is also scored by how well it raised its young.
-    pub nest_room: usize,
-    /// Several kinds of world to be good at (empty: just `world`). Each generation tests every
-    /// colony in `worlds_per_eval` of them, in turn, and each kind counts equally.
-    pub worlds: Vec<WorldConfig>,
-}
-
-impl EvolveConfig {
-    /// The world for a seed: seeds carry which kind they stand for (see `world_seed`).
-    fn world_for(&self, seed: u32) -> &WorldConfig {
-        if self.worlds.is_empty() { &self.world } else { &self.worlds[seed as usize % self.worlds.len()] }
-    }
-
-    /// `seed`, nudged so that it stands for world kind `k`.
-    pub fn world_seed(&self, seed: u32, k: u32) -> u32 {
-        let n = self.worlds.len() as u32;
-        if n == 0 { seed } else { (seed / n).min(u32::MAX / n - 1) * n + k % n }
-    }
-}
-
-/// Score of one worker raised to adulthood, and of one meal eaten by the queen or a larva.
-/// This is the colony's reproduction: what natural selection acts on. Nothing says how.
-pub const BORN: f64 = 10.0;
-pub const MEAL: f64 = 2.0;
-
-impl Default for EvolveConfig {
-    fn default() -> Self {
-        Self {
-            seed: 1,
-            world: WorldConfig::foraging(),
-            rewards: Rewards::foraging(),
-            population: 32,
-            elite: 2,
-            tournament: 3,
-            worlds_per_eval: 2,
-            ticks: 1500,
-            ant_count: 100,
-            mutation: 0.05,
-            crossover: 0.5,
-            learn_in_life: false,
-            lamarckian: false,
-            rl: RlParams::default(),
-            nest_room: 0,
-            worlds: Vec::new(),
-        }
-    }
-}
-
-/// Result of one colony life.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EvalResult {
-    /// Lesson score per 100 ants (sum of rewards over the whole life).
-    pub fitness: f64,
-    pub food_delivered: u32,
-    pub food_picked_up: u32,
-    pub material_picked_up: u32,
-    pub blocked_moves: u32,
-    #[serde(default)]
-    pub meals_eaten: u32,
-    #[serde(default)]
-    pub workers_born: u32,
-    #[serde(default)]
-    pub workers_starved: u32,
-    /// Genome after learning during life (only when learning was on).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub learned: Option<Vec<f32>>,
-}
-
-/// Lesson score from what happened: the same reward numbers as learning during life.
-pub fn score(m: &Metrics, r: &Rewards, ants: usize) -> f64 {
-    let s = f64::from(m.food_picked_up) * f64::from(r.food_picked)
-        + f64::from(m.food_delivered) * f64::from(r.food_delivered)
-        + f64::from(m.material_picked_up) * f64::from(r.material_picked)
-        + f64::from(m.material_dropped) * f64::from(r.material_dropped)
-        + f64::from(m.material_pushed) * f64::from(r.material_pushed)
-        + f64::from(m.blocked_moves) * f64::from(r.blocked)
-        + f64::from(m.wading) * f64::from(r.in_water)
-        + f64::from(m.food_dropped) * f64::from(r.food_dropped)
-        + f64::from(m.meals_eaten) * MEAL
-        + f64::from(m.workers_born) * BORN
-        - f64::from(m.workers_starved) * BORN;
-    s * 100.0 / ants.max(1) as f64
-}
-
-/// Run one colony with this brain in one seeded world. Pure: same inputs, same result.
-pub fn evaluate(cfg: &EvolveConfig, genome: &[f32], world_seed: u32) -> EvalResult {
-    let setup = SimSetup {
-        world: cfg.world_for(world_seed).clone(),
-        ant_count: cfg.ant_count,
-        seed: world_seed,
-        pheromones_enabled: true,
-        controller: ControllerKind::Neural,
-        genome: Some(genome.to_vec()),
-        brain_label: None,
-    };
-    let mut sim = Simulation::new(&setup);
-    let n = sim.ants.count;
-    if cfg.learn_in_life {
-        if let Some(nc) = sim.controller.as_neural() {
-            nc.learner = Some(OnlineLearner::new(n, cfg.rewards, cfg.rl));
-        }
-    }
-    if cfg.nest_room > 0 {
-        sim.set_underground(world_seed, cfg.nest_room);
-        sim.set_care(true);
-    }
-    sim.run(cfg.ticks);
-    let m = sim.metrics;
-    // Learned genes: those of the ant whose own experience earned the most.
-    let learned = if cfg.learn_in_life {
-        sim.controller.as_neural().and_then(|nc| nc.best_ant().map(|a| nc.ant_brains[a].genome().to_vec()))
-    } else {
-        None
-    };
-    EvalResult {
-        fitness: score(&m, &cfg.rewards, n),
-        food_delivered: m.food_delivered,
-        food_picked_up: m.food_picked_up,
-        material_picked_up: m.material_picked_up,
-        blocked_moves: m.blocked_moves,
-        meals_eaten: m.meals_eaten,
-        workers_born: m.workers_born,
-        workers_starved: m.workers_starved,
-        learned,
-    }
-}
-
-/// Seeds used for training worlds in generation `gen`.
-pub fn train_seed(seed: u32, generation: u32, w: u32) -> u32 {
-    derive_seed(seed, &[10, generation, w])
-}
-
-/// Seeds never used in training: for checking that a skill generalises.
-pub fn validation_seed(seed: u32, k: u32) -> u32 {
-    derive_seed(seed, &[99, k])
-}
-
-/// Mean score over `k` unseen worlds.
-pub fn validate(cfg: &EvolveConfig, genome: &[f32], k: u32) -> f64 {
-    (0..k).map(|i| evaluate(cfg, genome, cfg.world_seed(validation_seed(cfg.seed, i), i)).fitness).sum::<f64>() / f64::from(k.max(1))
-}
+use self::breeding::GROW_CHANCE;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -336,86 +184,10 @@ impl Evolution {
         self.generation += 1;
         report
     }
-
-    fn tournament(&mut self, fit: &[f64]) -> usize {
-        let mut best = self.rng.int(fit.len());
-        for _ in 1..self.cfg.tournament.max(1) {
-            let c = self.rng.int(fit.len());
-            if fit[c] > fit[best] {
-                best = c;
-            }
-        }
-        best
-    }
-}
-
-/// Everything needed to resume an evolution exactly where it stopped (autosave).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Snapshot {
-    pub cfg: EvolveConfig,
-    pub population: Vec<Vec<f32>>,
-    pub generation: u32,
-    pub mutation: f32,
-    pub rng_state: u32,
-    pub best: Vec<f32>,
-    pub best_fitness: Option<f64>,
-    pub stall: u32,
-    pub history: Vec<GenReport>,
-}
-
-impl Evolution {
-    pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            cfg: self.cfg.clone(),
-            population: self.population.clone(),
-            generation: self.generation,
-            mutation: self.mutation,
-            rng_state: self.rng.state(),
-            best: self.best.clone(),
-            best_fitness: self.best_fitness.is_finite().then_some(self.best_fitness),
-            stall: self.stall,
-            history: self.history.clone(),
-        }
-    }
-
-    pub fn restore(mut s: Snapshot) -> Option<Self> {
-        s.population = s.population.into_iter().map(upgrade).collect();
-        s.best = upgrade(s.best);
-        let ok = !s.population.is_empty() && s.population.iter().chain([&s.best]).all(|g| g.len() == GENOME_LEN && g.iter().all(|v| v.is_finite()));
-        ok.then(|| Self {
-            cfg: s.cfg,
-            population: s.population,
-            generation: s.generation,
-            mutation: s.mutation,
-            rng: Rng::new(s.rng_state),
-            best: s.best,
-            best_fitness: s.best_fitness.unwrap_or(f64::NEG_INFINITY),
-            stall: s.stall,
-            history: s.history,
-        })
-    }
-}
-
-/// Chance that a child grows a pair of association neurons.
-const GROW_CHANCE: f32 = 0.05;
-
-/// Gaussian mutation of every gene except those that say which neurons exist.
-pub fn mutate(g: &mut [f32], sd: f32, rng: &mut Rng) {
-    for (i, v) in g.iter_mut().enumerate() {
-        if !(gene::A_GATE..gene::A_GATE + PAIRS).contains(&i) {
-            *v += rng.normal() as f32 * sd;
-        }
-    }
 }
 
 /// Convenience used by tests and comparisons.
 pub fn run_generation(evo: &mut Evolution) -> GenReport {
     let r = evo.evaluate_all();
     evo.advance(&r)
-}
-
-/// Make a controller that runs this genome (for the live sandbox).
-pub fn controller_for(genome: &[f32], label: &str) -> Option<NeuralController> {
-    Brain::from_genome(genome.to_vec()).map(|b| NeuralController::new(b, label))
 }
