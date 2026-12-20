@@ -1,7 +1,7 @@
-use cortex_engine::ants::{N_INPUTS, N_OUTPUTS};
-use cortex_engine::brain::{Brain, EXPANDED_LEN, GENOME_LEN, fold};
-use cortex_engine::rng::Rng;
-use cortex_engine::supervised::bptt_window;
+use cortex_engine::colony::ants::{N_INPUTS, N_OUTPUTS};
+use cortex_engine::brain::network::{Brain, EXPANDED_LEN, GENOME_LEN, fold};
+use cortex_engine::common::rng::Rng;
+use cortex_engine::learning::supervised::bptt_window;
 
 /// Hand-written backpropagation through time must match numerical derivatives of the loss
 /// with respect to the genes (through the left/right mirror).
@@ -27,7 +27,7 @@ fn bptt_gradient_matches_finite_differences() {
     let base = brain.genome().to_vec();
     let mut checked = 0;
     let mut worst = 0.0f64;
-    for i in (0..cortex_engine::brain::COLONY).step_by(3) {
+    for i in (0..cortex_engine::brain::network::COLONY).step_by(3) {
         // Large enough that rounding in 32-bit numbers does not drown small gradients.
         let eps = 3e-2f32;
         let mut p = base.clone();

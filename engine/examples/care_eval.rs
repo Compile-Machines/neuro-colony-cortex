@@ -1,11 +1,11 @@
 //! Can colonies keep themselves alive, and did they learn it? Runs brains on worlds never trained
 //! on, of every kind. Args: worlds ticks ants first-seed room brain.json [brain.json ...]
 //! (each file a JSON list of genes; untrained and foraging-only brains are always included).
-use cortex_engine::brain::{Brain, PAIRS, gene, upgrade};
-use cortex_engine::rng::{Rng, derive_seed};
+use cortex_engine::brain::network::{Brain, PAIRS, gene, upgrade};
+use cortex_engine::common::rng::{Rng, derive_seed};
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
-use cortex_engine::supervised::{PretrainConfig, Pretrainer};
-use cortex_engine::worldgen::presets;
+use cortex_engine::learning::supervised::{PretrainConfig, Pretrainer};
+use cortex_engine::environment::worldgen::presets;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
