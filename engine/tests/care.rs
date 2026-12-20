@@ -1,13 +1,13 @@
 //! Life in the nest: the queen and larvae live on food that ants put down beside them. The engine
 //! gives senses and physics only; these tests check those, not any scripted nursing.
-use cortex_engine::ants::{N_HIDDEN, N_INPUTS, N_OUTPUTS, out};
-use cortex_engine::brain::{Brain, GENOME_LEN, upgrade};
-use cortex_engine::constants::{WADE_DEPTH, carry};
-use cortex_engine::queen::{Brood, Queen, STAGES, STARVE};
-use cortex_engine::rng::Rng;
+use cortex_engine::colony::ants::{N_HIDDEN, N_INPUTS, N_OUTPUTS, out};
+use cortex_engine::brain::network::{Brain, GENOME_LEN, upgrade};
+use cortex_engine::common::constants::{WADE_DEPTH, carry};
+use cortex_engine::colony::queen::{Brood, Queen, STAGES, STARVE};
+use cortex_engine::common::rng::Rng;
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
-use cortex_engine::underground::{CELLS, L, W};
-use cortex_engine::worldgen::WorldConfig;
+use cortex_engine::colony::underground::{CELLS, L, W};
+use cortex_engine::environment::worldgen::WorldConfig;
 
 fn colony(kind: ControllerKind) -> Simulation {
     let setup = SimSetup { world: WorldConfig::foraging(), ant_count: 150, seed: 5, pheromones_enabled: true, controller: kind, genome: None, brain_label: None };

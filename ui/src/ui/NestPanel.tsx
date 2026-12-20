@@ -45,7 +45,7 @@ function describe(e: UndergroundFrame['events'][number], ground: number): string
 
 const secs = (ticks: number) => `${Math.round(ticks / TICKS_PER_SECOND)} s`;
 
-/** The queen and her brood, with the rules she follows (engine/src/queen.rs). */
+/** The queen and her brood, with the rules she follows (engine/src/colony/queen.rs). */
 function QueenSection({ q }: { q: NonNullable<UndergroundFrame['queen']> }) {
   const st = q.stats;
   const brood = [st.eggs, st.larvae, st.pupae];

@@ -79,7 +79,7 @@ export interface LiveFrame {
   /** What happened to each ant this tick (bit flags, see AntEvent). */
   antEvents: Uint16Array;
   learning: LearningStats;
-  /** Engine stats by name (engine/src/sim.rs STAT_FIELDS). */
+  /** Engine stats by name (engine/src/sim/stats.rs STAT_FIELDS). */
   stats: Record<string, number>;
   /** Smoothed water in/out per simulated second. */
   waterInPerSec: number;

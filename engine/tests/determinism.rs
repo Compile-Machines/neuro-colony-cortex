@@ -1,5 +1,5 @@
 use cortex_engine::sim::{ControllerKind, SimSetup, Simulation};
-use cortex_engine::worldgen::WorldConfig;
+use cortex_engine::environment::worldgen::WorldConfig;
 
 fn setup(world: WorldConfig, ants: usize, seed: u32) -> SimSetup {
     SimSetup { world, ant_count: ants, seed, pheromones_enabled: true, controller: ControllerKind::Neural, genome: None, brain_label: None }
